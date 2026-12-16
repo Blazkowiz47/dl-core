@@ -14,6 +14,8 @@ from typing import List, Optional, Union
 
 import yaml
 
+from dl_core.utils.config import load_yaml
+
 
 class TemplateError(Exception):
     """Exception raised for template-related errors."""
@@ -37,8 +39,7 @@ class SweepTemplate:
             raise TemplateError(f"Template file not found: {self.template_path}")
 
         try:
-            with open(self.template_path, "r", encoding="utf-8") as f:
-                data = yaml.safe_load(f)
+            data = load_yaml(self.template_path)
 
             if not isinstance(data, dict):
                 raise TemplateError(

@@ -1,0 +1,686 @@
+{
+  "protocol": "P11",
+  "backend": "CPU Gloo FP32",
+  "ranks": 2,
+  "threads_per_rank": 1,
+  "torch": "2.14.0+cpu",
+  "python": "3.11.13",
+  "host": "Linux-6.8.0-147-generic-x86_64-with-glibc2.39",
+  "seed": 1729,
+  "repeats": 1,
+  "batch_per_rank": 32,
+  "width": 1024,
+  "policy": "Adaptive, unknown custom update horizon, synchronous rank-local capture",
+  "comparison": "SHA256 of tensor bytes and state, before the next step and at completion",
+  "timing": "Recovery progress through publication. Load excludes process startup and cursor replay.",
+  "omitted": [
+    "Separate clean-only, averaged-gradient and replay policies (A, C, D)",
+    "CUDA, AMP scalers, warmed controls, streams, workers and topology changes",
+    "Hard kills, corruption and external storage"
+  ],
+  "attempts": {
+    "reference": [
+      {
+        "pid": 144886,
+        "checks": {
+          "15": {
+            "parameters": "396f1d19ec215209100f5ec74bb6266f4486827f390ff6f956762c2d28c0c431",
+            "gradients": "dc1f1d3ed76c81223b64cde91bc2ce25a4841c9ff2ab0f1a8a5d93840b1513ad",
+            "missing_gradients": 0,
+            "pending": {
+              "fast": 3,
+              "slow": 1
+            },
+            "updates": {
+              "fast": 3,
+              "slow": 2
+            },
+            "progress": "9b5508a53daa9944fc2cc3f751b10de325c482755b745171d1e7dad80fd5a71f",
+            "adamw": "84f816ad1703496bcabdf17363e17cf57f39c91350542fcfb905fb6585a51597",
+            "schedulers": "1b654a097689e6eadb960817fb0b896d9270e86a86d1b81015950f7d4cbf39f8",
+            "ema": "3ea5912cb8f3132a6260c44ed671eed9b98416dd5af91e7c95462a11bbf8b256",
+            "rng": "187329d9a7a9d5225bceaa799c1426551b6398164576dbf95f44b7d09f20979c",
+            "callback": "7db914880ff3a5afaecdc11cc3d3bcff058b3cf38e471b7d6d1d9694d8c48a4a",
+            "schedules": "0876c2fc817a80c92191a94d485e26cb2aad6daf238a62c0c3c218dd3c35c07e",
+            "metrics": "38aa313d1469dde3d8e9a7dc92c89ca2545bfe6d9041386a3863960aac792fcf",
+            "next_batch": "744c76835245243e1efa4202e24e225be6d1928a6d9d4f4654e69da2c6e88e54"
+          },
+          "21": {
+            "parameters": "4c22e0c59fa14ce922b3ef933a71f4b698f96f2c2c5c01f66e680a9d420ac631",
+            "gradients": "3f12aa7147b1599d2f724083cbb57cf1d01d5ad26a41fb8e8db4792be35def9e",
+            "missing_gradients": 0,
+            "pending": {
+              "fast": 1,
+              "slow": 1
+            },
+            "updates": {
+              "fast": 5,
+              "slow": 3
+            },
+            "progress": "a9084a3288a475674806e7953ec686b4fd06340bc34d6dd2ff6994da680f0616",
+            "adamw": "b0106f002f8a46e113aefb0f966119700906c16edc17f58438dd34a325d5c468",
+            "schedulers": "822aff3b87b0933875e6935a5a797355c3dc32b1156bd5737dbbeb85dbf08af0",
+            "ema": "153512c6962ee2ff724d5a5dfac3a0a2a0607c211bd0704119e5e11d7708e42a",
+            "rng": "554caa9f417b81d7895459716f3f4dd75ba0e02cd9c1a683b980c09f31dd5613",
+            "callback": "5a7086ce4b0de389b82ba7c690b269e8501e0e05276fe26d1728e86f66c4f7b8",
+            "schedules": "88c7af1235e074a3f15428e70e68b7677ff503c7ee47eb2fa47a5225a060bc99",
+            "metrics": "8d02f50a59bec9ae353946c8e85a97ce38688f75eb081e78fd3adde60afd2a7d",
+            "next_batch": "8940fbb3a432f1cc5a50b2469e1eba75e16c339aca42552c91099b76bb700963"
+          },
+          "24": {
+            "parameters": "504fdefc6b99064bc2a701ae42df75027eae72d8f7087f5a98ea5543298fa9ca",
+            "gradients": "0a3d1394fb1f9bddca5331b57f5b6709e3c22e21659f06d5321df63c13f338e2",
+            "missing_gradients": 4,
+            "pending": {
+              "fast": 0,
+              "slow": 0
+            },
+            "updates": {
+              "fast": 6,
+              "slow": 4
+            },
+            "progress": "51102fdb35419efb728a5fede34a36f7fd2a5e4237118fb72280ac721c3b9d8a",
+            "adamw": "2383ca099417c3bdcee61a5358a2f0461ae035aeb489154bfba6ec0135f52e58",
+            "schedulers": "643193bf351c7b2d613f7b0295494ff03fc1428222949b43d69db8c9c32c9ffa",
+            "ema": "b3ee795a5ca7d03308392cea121eac55a2b00a8809c5268f5c446a25dcac6ebc",
+            "rng": "3e941257017543d142186a87f078b3df124a9001ce88aa86f917b2c46a8fb989",
+            "callback": "5e2724ea2efd302db308b84760a0e4c75524adb1b73961fe23b783cb5467e105",
+            "schedules": "09b3c1859f70a15204f0c7da436624d119d251ce7f64f1512a55789c715bd006",
+            "metrics": "46900fef415ca016f1f8b1857cfbc589eacc177f79786bc2dfe52e87785c68ef",
+            "next_batch": "dd3a47768b5253e65179f036738085bd03b4231f2af9ab97581fd9db10e5eb23"
+          },
+          "36": {
+            "parameters": "079cf217e535bdd61d90f07bc77d1f629018822bd4584cd656994884e514e51b",
+            "gradients": "0a3d1394fb1f9bddca5331b57f5b6709e3c22e21659f06d5321df63c13f338e2",
+            "missing_gradients": 4,
+            "pending": {
+              "fast": 0,
+              "slow": 0
+            },
+            "updates": {
+              "fast": 9,
+              "slow": 6
+            },
+            "progress": "6999849766db2aaa8597efe37a7c236ef48a955918790931964ead5f33f87056",
+            "adamw": "1ca4541ba01bc92d27abb4d2556a7ee863baa45dc0bce0649951f072da89f047",
+            "schedulers": "3ba27206ca22caf478f201b557109931d53ad5651082d1b6453440d5ee096a82",
+            "ema": "5998b2177711fcaa69bc2e1c8d5759c6adb498bbb54f2dc3172f35c9d4457bf8",
+            "rng": "54fe6d9bc23669924b9e2f1088c58a2aecfca856223ceacea1863867a7b3b72a",
+            "callback": "49a898afd43a66c2840afe3d6ee8f4b8bc6d918a81ceb290e2b5ee278d466078",
+            "schedules": "3882cc5b868b32f08bf694d6c917e40772f10fa195e3d4c5bef9020f1de041e0",
+            "metrics": "46900fef415ca016f1f8b1857cfbc589eacc177f79786bc2dfe52e87785c68ef",
+            "next_batch": null
+          }
+        },
+        "saves": [
+          {
+            "blocked_seconds": 0.6203654771670699,
+            "payload_bytes": 75675393,
+            "strategy": "synchronous",
+            "fallback_reason": null,
+            "host_bytes": 0,
+            "pinned_bytes": 0,
+            "wait_seconds": 1.7276033759117126e-05,
+            "staging_seconds": 0.000848487950861454,
+            "queue_seconds": 1.7674174159765244e-05,
+            "write_seconds": 0.48532558558508754,
+            "requested_iteration": 15,
+            "captured_iteration": 15,
+            "committed_iteration": 15,
+            "delay_seconds": 0.0009839534759521484,
+            "slowest_rank": 0,
+            "slowest_write_seconds": 0.48532558558508754,
+            "deadline_missed": false
+          },
+          {
+            "blocked_seconds": 1.2229473260231316,
+            "payload_bytes": 75676481,
+            "strategy": "synchronous",
+            "fallback_reason": null,
+            "host_bytes": 0,
+            "pinned_bytes": 0,
+            "wait_seconds": 1.2530945241451263e-05,
+            "staging_seconds": 0.0009409771300852299,
+            "queue_seconds": 1.6812700778245926e-05,
+            "write_seconds": 1.0270845210179687,
+            "requested_iteration": 21,
+            "captured_iteration": 21,
+            "committed_iteration": 21,
+            "delay_seconds": 0.0010819435119628906,
+            "slowest_rank": 0,
+            "slowest_write_seconds": 1.0270845210179687,
+            "deadline_missed": false
+          }
+        ],
+        "final_accuracy": 0.51171875
+      },
+      {
+        "pid": 144887,
+        "checks": {
+          "15": {
+            "parameters": "396f1d19ec215209100f5ec74bb6266f4486827f390ff6f956762c2d28c0c431",
+            "gradients": "a35c8eefc2f36bd8ab76d4254ef54eca8eeeb5b8d05830e1edee46fd0dd2ebf0",
+            "missing_gradients": 0,
+            "pending": {
+              "fast": 3,
+              "slow": 1
+            },
+            "updates": {
+              "fast": 3,
+              "slow": 2
+            },
+            "progress": "9b5508a53daa9944fc2cc3f751b10de325c482755b745171d1e7dad80fd5a71f",
+            "adamw": "84f816ad1703496bcabdf17363e17cf57f39c91350542fcfb905fb6585a51597",
+            "schedulers": "1b654a097689e6eadb960817fb0b896d9270e86a86d1b81015950f7d4cbf39f8",
+            "ema": "3ea5912cb8f3132a6260c44ed671eed9b98416dd5af91e7c95462a11bbf8b256",
+            "rng": "187329d9a7a9d5225bceaa799c1426551b6398164576dbf95f44b7d09f20979c",
+            "callback": "316266457487451c220e6e67a5c6161031954a693d58585e2b13a75bbc326693",
+            "schedules": "0876c2fc817a80c92191a94d485e26cb2aad6daf238a62c0c3c218dd3c35c07e",
+            "metrics": "5726e41bf6722eeea835715ed4064a96d60a3d97bc7f96bf6168a9b86dd6f494",
+            "next_batch": "5c4f260c6e3f91a5bb18b28802ef7fd2fa46d20ac1e1aafad1b5ba7c56e80a23"
+          },
+          "21": {
+            "parameters": "4c22e0c59fa14ce922b3ef933a71f4b698f96f2c2c5c01f66e680a9d420ac631",
+            "gradients": "ceeac6aeba3ea550a943b27348a442e4d91bba148b02c01ba3235abc9a3f7fed",
+            "missing_gradients": 0,
+            "pending": {
+              "fast": 1,
+              "slow": 1
+            },
+            "updates": {
+              "fast": 5,
+              "slow": 3
+            },
+            "progress": "a9084a3288a475674806e7953ec686b4fd06340bc34d6dd2ff6994da680f0616",
+            "adamw": "b0106f002f8a46e113aefb0f966119700906c16edc17f58438dd34a325d5c468",
+            "schedulers": "822aff3b87b0933875e6935a5a797355c3dc32b1156bd5737dbbeb85dbf08af0",
+            "ema": "153512c6962ee2ff724d5a5dfac3a0a2a0607c211bd0704119e5e11d7708e42a",
+            "rng": "554caa9f417b81d7895459716f3f4dd75ba0e02cd9c1a683b980c09f31dd5613",
+            "callback": "f25731f0a6508c9852dd6e033b76914151c3d580404016d7aa890f6c6b07cb3e",
+            "schedules": "88c7af1235e074a3f15428e70e68b7677ff503c7ee47eb2fa47a5225a060bc99",
+            "metrics": "cc402f71adfa63c2717eb9933d1ff92ac2257b1b19cd04854f8b1ee8599638c5",
+            "next_batch": "77ac698288385b33b1e6e5a539ca356cf32c846f746e328497206d0f63204f36"
+          },
+          "24": {
+            "parameters": "504fdefc6b99064bc2a701ae42df75027eae72d8f7087f5a98ea5543298fa9ca",
+            "gradients": "0a3d1394fb1f9bddca5331b57f5b6709e3c22e21659f06d5321df63c13f338e2",
+            "missing_gradients": 4,
+            "pending": {
+              "fast": 0,
+              "slow": 0
+            },
+            "updates": {
+              "fast": 6,
+              "slow": 4
+            },
+            "progress": "51102fdb35419efb728a5fede34a36f7fd2a5e4237118fb72280ac721c3b9d8a",
+            "adamw": "2383ca099417c3bdcee61a5358a2f0461ae035aeb489154bfba6ec0135f52e58",
+            "schedulers": "643193bf351c7b2d613f7b0295494ff03fc1428222949b43d69db8c9c32c9ffa",
+            "ema": "b3ee795a5ca7d03308392cea121eac55a2b00a8809c5268f5c446a25dcac6ebc",
+            "rng": "3e941257017543d142186a87f078b3df124a9001ce88aa86f917b2c46a8fb989",
+            "callback": "927167af2394b6aa69b37bd9abee903738605b32afca8ac9770865b1efdbc6a1",
+            "schedules": "09b3c1859f70a15204f0c7da436624d119d251ce7f64f1512a55789c715bd006",
+            "metrics": "46900fef415ca016f1f8b1857cfbc589eacc177f79786bc2dfe52e87785c68ef",
+            "next_batch": "644383cf2947d85a10226d36fdcc85035ee5a88d465acdc80087357818d7073c"
+          },
+          "36": {
+            "parameters": "079cf217e535bdd61d90f07bc77d1f629018822bd4584cd656994884e514e51b",
+            "gradients": "0a3d1394fb1f9bddca5331b57f5b6709e3c22e21659f06d5321df63c13f338e2",
+            "missing_gradients": 4,
+            "pending": {
+              "fast": 0,
+              "slow": 0
+            },
+            "updates": {
+              "fast": 9,
+              "slow": 6
+            },
+            "progress": "6999849766db2aaa8597efe37a7c236ef48a955918790931964ead5f33f87056",
+            "adamw": "1ca4541ba01bc92d27abb4d2556a7ee863baa45dc0bce0649951f072da89f047",
+            "schedulers": "3ba27206ca22caf478f201b557109931d53ad5651082d1b6453440d5ee096a82",
+            "ema": "5998b2177711fcaa69bc2e1c8d5759c6adb498bbb54f2dc3172f35c9d4457bf8",
+            "rng": "54fe6d9bc23669924b9e2f1088c58a2aecfca856223ceacea1863867a7b3b72a",
+            "callback": "822fd44e78588b24740412db4a20f1a5876e51e5847bd1b1366959435626e3cf",
+            "schedules": "3882cc5b868b32f08bf694d6c917e40772f10fa195e3d4c5bef9020f1de041e0",
+            "metrics": "46900fef415ca016f1f8b1857cfbc589eacc177f79786bc2dfe52e87785c68ef",
+            "next_batch": null
+          }
+        },
+        "saves": [
+          {
+            "blocked_seconds": 0.6204270240850747,
+            "payload_bytes": 75675393,
+            "strategy": "synchronous",
+            "fallback_reason": null,
+            "host_bytes": 0,
+            "pinned_bytes": 0,
+            "wait_seconds": 1.732073724269867e-05,
+            "staging_seconds": 0.00080094113945961,
+            "queue_seconds": 1.683691516518593e-05,
+            "write_seconds": 0.4104422661475837,
+            "requested_iteration": 15,
+            "captured_iteration": 15,
+            "committed_iteration": 15,
+            "delay_seconds": 0.0009839534759521484,
+            "slowest_rank": 0,
+            "slowest_write_seconds": 0.48532558558508754,
+            "deadline_missed": false
+          },
+          {
+            "blocked_seconds": 1.2231118329800665,
+            "payload_bytes": 75676481,
+            "strategy": "synchronous",
+            "fallback_reason": null,
+            "host_bytes": 0,
+            "pinned_bytes": 0,
+            "wait_seconds": 4.256283864378929e-05,
+            "staging_seconds": 0.000988831277936697,
+            "queue_seconds": 1.7772894352674484e-05,
+            "write_seconds": 0.9445905778557062,
+            "requested_iteration": 21,
+            "captured_iteration": 21,
+            "committed_iteration": 21,
+            "delay_seconds": 0.0010819435119628906,
+            "slowest_rank": 0,
+            "slowest_write_seconds": 1.0270845210179687,
+            "deadline_missed": false
+          }
+        ],
+        "final_accuracy": 0.51171875
+      }
+    ],
+    "first": [
+      {
+        "pid": 145140,
+        "checks": {
+          "15": {
+            "parameters": "396f1d19ec215209100f5ec74bb6266f4486827f390ff6f956762c2d28c0c431",
+            "gradients": "dc1f1d3ed76c81223b64cde91bc2ce25a4841c9ff2ab0f1a8a5d93840b1513ad",
+            "missing_gradients": 0,
+            "pending": {
+              "fast": 3,
+              "slow": 1
+            },
+            "updates": {
+              "fast": 3,
+              "slow": 2
+            },
+            "progress": "9b5508a53daa9944fc2cc3f751b10de325c482755b745171d1e7dad80fd5a71f",
+            "adamw": "84f816ad1703496bcabdf17363e17cf57f39c91350542fcfb905fb6585a51597",
+            "schedulers": "1b654a097689e6eadb960817fb0b896d9270e86a86d1b81015950f7d4cbf39f8",
+            "ema": "3ea5912cb8f3132a6260c44ed671eed9b98416dd5af91e7c95462a11bbf8b256",
+            "rng": "187329d9a7a9d5225bceaa799c1426551b6398164576dbf95f44b7d09f20979c",
+            "callback": "7db914880ff3a5afaecdc11cc3d3bcff058b3cf38e471b7d6d1d9694d8c48a4a",
+            "schedules": "0876c2fc817a80c92191a94d485e26cb2aad6daf238a62c0c3c218dd3c35c07e",
+            "metrics": "38aa313d1469dde3d8e9a7dc92c89ca2545bfe6d9041386a3863960aac792fcf",
+            "next_batch": "744c76835245243e1efa4202e24e225be6d1928a6d9d4f4654e69da2c6e88e54"
+          }
+        },
+        "saves": [
+          {
+            "blocked_seconds": 0.6743193319998682,
+            "payload_bytes": 75675393,
+            "strategy": "synchronous",
+            "fallback_reason": null,
+            "host_bytes": 0,
+            "pinned_bytes": 0,
+            "wait_seconds": 1.770397648215294e-05,
+            "staging_seconds": 0.0007731253281235695,
+            "queue_seconds": 2.115406095981598e-05,
+            "write_seconds": 0.4887392409145832,
+            "requested_iteration": 15,
+            "captured_iteration": 15,
+            "committed_iteration": 15,
+            "delay_seconds": 0.0010218620300292969,
+            "slowest_rank": 0,
+            "slowest_write_seconds": 0.4887392409145832,
+            "deadline_missed": false
+          }
+        ]
+      },
+      {
+        "pid": 145141,
+        "checks": {
+          "15": {
+            "parameters": "396f1d19ec215209100f5ec74bb6266f4486827f390ff6f956762c2d28c0c431",
+            "gradients": "a35c8eefc2f36bd8ab76d4254ef54eca8eeeb5b8d05830e1edee46fd0dd2ebf0",
+            "missing_gradients": 0,
+            "pending": {
+              "fast": 3,
+              "slow": 1
+            },
+            "updates": {
+              "fast": 3,
+              "slow": 2
+            },
+            "progress": "9b5508a53daa9944fc2cc3f751b10de325c482755b745171d1e7dad80fd5a71f",
+            "adamw": "84f816ad1703496bcabdf17363e17cf57f39c91350542fcfb905fb6585a51597",
+            "schedulers": "1b654a097689e6eadb960817fb0b896d9270e86a86d1b81015950f7d4cbf39f8",
+            "ema": "3ea5912cb8f3132a6260c44ed671eed9b98416dd5af91e7c95462a11bbf8b256",
+            "rng": "187329d9a7a9d5225bceaa799c1426551b6398164576dbf95f44b7d09f20979c",
+            "callback": "316266457487451c220e6e67a5c6161031954a693d58585e2b13a75bbc326693",
+            "schedules": "0876c2fc817a80c92191a94d485e26cb2aad6daf238a62c0c3c218dd3c35c07e",
+            "metrics": "5726e41bf6722eeea835715ed4064a96d60a3d97bc7f96bf6168a9b86dd6f494",
+            "next_batch": "5c4f260c6e3f91a5bb18b28802ef7fd2fa46d20ac1e1aafad1b5ba7c56e80a23"
+          }
+        },
+        "saves": [
+          {
+            "blocked_seconds": 0.6742628309875727,
+            "payload_bytes": 75675393,
+            "strategy": "synchronous",
+            "fallback_reason": null,
+            "host_bytes": 0,
+            "pinned_bytes": 0,
+            "wait_seconds": 2.336408942937851e-05,
+            "staging_seconds": 0.0007567182183265686,
+            "queue_seconds": 2.260785549879074e-05,
+            "write_seconds": 0.27429718105122447,
+            "requested_iteration": 15,
+            "captured_iteration": 15,
+            "committed_iteration": 15,
+            "delay_seconds": 0.0010218620300292969,
+            "slowest_rank": 0,
+            "slowest_write_seconds": 0.4887392409145832,
+            "deadline_missed": false
+          }
+        ]
+      }
+    ],
+    "second": [
+      {
+        "pid": 145213,
+        "checks": {
+          "15": {
+            "parameters": "396f1d19ec215209100f5ec74bb6266f4486827f390ff6f956762c2d28c0c431",
+            "gradients": "dc1f1d3ed76c81223b64cde91bc2ce25a4841c9ff2ab0f1a8a5d93840b1513ad",
+            "missing_gradients": 0,
+            "pending": {
+              "fast": 3,
+              "slow": 1
+            },
+            "updates": {
+              "fast": 3,
+              "slow": 2
+            },
+            "progress": "9b5508a53daa9944fc2cc3f751b10de325c482755b745171d1e7dad80fd5a71f",
+            "adamw": "84f816ad1703496bcabdf17363e17cf57f39c91350542fcfb905fb6585a51597",
+            "schedulers": "1b654a097689e6eadb960817fb0b896d9270e86a86d1b81015950f7d4cbf39f8",
+            "ema": "3ea5912cb8f3132a6260c44ed671eed9b98416dd5af91e7c95462a11bbf8b256",
+            "rng": "187329d9a7a9d5225bceaa799c1426551b6398164576dbf95f44b7d09f20979c",
+            "callback": "7db914880ff3a5afaecdc11cc3d3bcff058b3cf38e471b7d6d1d9694d8c48a4a",
+            "schedules": "0876c2fc817a80c92191a94d485e26cb2aad6daf238a62c0c3c218dd3c35c07e",
+            "metrics": "38aa313d1469dde3d8e9a7dc92c89ca2545bfe6d9041386a3863960aac792fcf",
+            "next_batch": "744c76835245243e1efa4202e24e225be6d1928a6d9d4f4654e69da2c6e88e54"
+          },
+          "21": {
+            "parameters": "4c22e0c59fa14ce922b3ef933a71f4b698f96f2c2c5c01f66e680a9d420ac631",
+            "gradients": "3f12aa7147b1599d2f724083cbb57cf1d01d5ad26a41fb8e8db4792be35def9e",
+            "missing_gradients": 0,
+            "pending": {
+              "fast": 1,
+              "slow": 1
+            },
+            "updates": {
+              "fast": 5,
+              "slow": 3
+            },
+            "progress": "a9084a3288a475674806e7953ec686b4fd06340bc34d6dd2ff6994da680f0616",
+            "adamw": "b0106f002f8a46e113aefb0f966119700906c16edc17f58438dd34a325d5c468",
+            "schedulers": "822aff3b87b0933875e6935a5a797355c3dc32b1156bd5737dbbeb85dbf08af0",
+            "ema": "153512c6962ee2ff724d5a5dfac3a0a2a0607c211bd0704119e5e11d7708e42a",
+            "rng": "554caa9f417b81d7895459716f3f4dd75ba0e02cd9c1a683b980c09f31dd5613",
+            "callback": "5a7086ce4b0de389b82ba7c690b269e8501e0e05276fe26d1728e86f66c4f7b8",
+            "schedules": "88c7af1235e074a3f15428e70e68b7677ff503c7ee47eb2fa47a5225a060bc99",
+            "metrics": "8d02f50a59bec9ae353946c8e85a97ce38688f75eb081e78fd3adde60afd2a7d",
+            "next_batch": "8940fbb3a432f1cc5a50b2469e1eba75e16c339aca42552c91099b76bb700963"
+          }
+        },
+        "saves": [
+          {
+            "blocked_seconds": 2.1816101679578424,
+            "payload_bytes": 75676929,
+            "strategy": "synchronous",
+            "fallback_reason": null,
+            "host_bytes": 0,
+            "pinned_bytes": 0,
+            "wait_seconds": 1.5245750546455383e-05,
+            "staging_seconds": 0.0025577819906175137,
+            "queue_seconds": 3.374507650732994e-05,
+            "write_seconds": 1.839470749720931,
+            "requested_iteration": 21,
+            "captured_iteration": 21,
+            "committed_iteration": 21,
+            "delay_seconds": 0.001626729965209961,
+            "slowest_rank": 0,
+            "slowest_write_seconds": 1.839470749720931,
+            "deadline_missed": false
+          }
+        ],
+        "load_seconds": 0.08856457797810435
+      },
+      {
+        "pid": 145214,
+        "checks": {
+          "15": {
+            "parameters": "396f1d19ec215209100f5ec74bb6266f4486827f390ff6f956762c2d28c0c431",
+            "gradients": "a35c8eefc2f36bd8ab76d4254ef54eca8eeeb5b8d05830e1edee46fd0dd2ebf0",
+            "missing_gradients": 0,
+            "pending": {
+              "fast": 3,
+              "slow": 1
+            },
+            "updates": {
+              "fast": 3,
+              "slow": 2
+            },
+            "progress": "9b5508a53daa9944fc2cc3f751b10de325c482755b745171d1e7dad80fd5a71f",
+            "adamw": "84f816ad1703496bcabdf17363e17cf57f39c91350542fcfb905fb6585a51597",
+            "schedulers": "1b654a097689e6eadb960817fb0b896d9270e86a86d1b81015950f7d4cbf39f8",
+            "ema": "3ea5912cb8f3132a6260c44ed671eed9b98416dd5af91e7c95462a11bbf8b256",
+            "rng": "187329d9a7a9d5225bceaa799c1426551b6398164576dbf95f44b7d09f20979c",
+            "callback": "316266457487451c220e6e67a5c6161031954a693d58585e2b13a75bbc326693",
+            "schedules": "0876c2fc817a80c92191a94d485e26cb2aad6daf238a62c0c3c218dd3c35c07e",
+            "metrics": "5726e41bf6722eeea835715ed4064a96d60a3d97bc7f96bf6168a9b86dd6f494",
+            "next_batch": "5c4f260c6e3f91a5bb18b28802ef7fd2fa46d20ac1e1aafad1b5ba7c56e80a23"
+          },
+          "21": {
+            "parameters": "4c22e0c59fa14ce922b3ef933a71f4b698f96f2c2c5c01f66e680a9d420ac631",
+            "gradients": "ceeac6aeba3ea550a943b27348a442e4d91bba148b02c01ba3235abc9a3f7fed",
+            "missing_gradients": 0,
+            "pending": {
+              "fast": 1,
+              "slow": 1
+            },
+            "updates": {
+              "fast": 5,
+              "slow": 3
+            },
+            "progress": "a9084a3288a475674806e7953ec686b4fd06340bc34d6dd2ff6994da680f0616",
+            "adamw": "b0106f002f8a46e113aefb0f966119700906c16edc17f58438dd34a325d5c468",
+            "schedulers": "822aff3b87b0933875e6935a5a797355c3dc32b1156bd5737dbbeb85dbf08af0",
+            "ema": "153512c6962ee2ff724d5a5dfac3a0a2a0607c211bd0704119e5e11d7708e42a",
+            "rng": "554caa9f417b81d7895459716f3f4dd75ba0e02cd9c1a683b980c09f31dd5613",
+            "callback": "f25731f0a6508c9852dd6e033b76914151c3d580404016d7aa890f6c6b07cb3e",
+            "schedules": "88c7af1235e074a3f15428e70e68b7677ff503c7ee47eb2fa47a5225a060bc99",
+            "metrics": "cc402f71adfa63c2717eb9933d1ff92ac2257b1b19cd04854f8b1ee8599638c5",
+            "next_batch": "77ac698288385b33b1e6e5a539ca356cf32c846f746e328497206d0f63204f36"
+          }
+        },
+        "saves": [
+          {
+            "blocked_seconds": 2.181415827013552,
+            "payload_bytes": 75676929,
+            "strategy": "synchronous",
+            "fallback_reason": null,
+            "host_bytes": 0,
+            "pinned_bytes": 0,
+            "wait_seconds": 2.3609958589076996e-05,
+            "staging_seconds": 0.0011370652355253696,
+            "queue_seconds": 2.2450927644968033e-05,
+            "write_seconds": 1.4475152902305126,
+            "requested_iteration": 21,
+            "captured_iteration": 21,
+            "committed_iteration": 21,
+            "delay_seconds": 0.001626729965209961,
+            "slowest_rank": 0,
+            "slowest_write_seconds": 1.839470749720931,
+            "deadline_missed": false
+          }
+        ],
+        "load_seconds": 0.08886534674093127
+      }
+    ],
+    "third": [
+      {
+        "pid": 145567,
+        "checks": {
+          "21": {
+            "parameters": "4c22e0c59fa14ce922b3ef933a71f4b698f96f2c2c5c01f66e680a9d420ac631",
+            "gradients": "3f12aa7147b1599d2f724083cbb57cf1d01d5ad26a41fb8e8db4792be35def9e",
+            "missing_gradients": 0,
+            "pending": {
+              "fast": 1,
+              "slow": 1
+            },
+            "updates": {
+              "fast": 5,
+              "slow": 3
+            },
+            "progress": "a9084a3288a475674806e7953ec686b4fd06340bc34d6dd2ff6994da680f0616",
+            "adamw": "b0106f002f8a46e113aefb0f966119700906c16edc17f58438dd34a325d5c468",
+            "schedulers": "822aff3b87b0933875e6935a5a797355c3dc32b1156bd5737dbbeb85dbf08af0",
+            "ema": "153512c6962ee2ff724d5a5dfac3a0a2a0607c211bd0704119e5e11d7708e42a",
+            "rng": "554caa9f417b81d7895459716f3f4dd75ba0e02cd9c1a683b980c09f31dd5613",
+            "callback": "5a7086ce4b0de389b82ba7c690b269e8501e0e05276fe26d1728e86f66c4f7b8",
+            "schedules": "88c7af1235e074a3f15428e70e68b7677ff503c7ee47eb2fa47a5225a060bc99",
+            "metrics": "8d02f50a59bec9ae353946c8e85a97ce38688f75eb081e78fd3adde60afd2a7d",
+            "next_batch": "8940fbb3a432f1cc5a50b2469e1eba75e16c339aca42552c91099b76bb700963"
+          },
+          "24": {
+            "parameters": "504fdefc6b99064bc2a701ae42df75027eae72d8f7087f5a98ea5543298fa9ca",
+            "gradients": "0a3d1394fb1f9bddca5331b57f5b6709e3c22e21659f06d5321df63c13f338e2",
+            "missing_gradients": 4,
+            "pending": {
+              "fast": 0,
+              "slow": 0
+            },
+            "updates": {
+              "fast": 6,
+              "slow": 4
+            },
+            "progress": "51102fdb35419efb728a5fede34a36f7fd2a5e4237118fb72280ac721c3b9d8a",
+            "adamw": "2383ca099417c3bdcee61a5358a2f0461ae035aeb489154bfba6ec0135f52e58",
+            "schedulers": "643193bf351c7b2d613f7b0295494ff03fc1428222949b43d69db8c9c32c9ffa",
+            "ema": "b3ee795a5ca7d03308392cea121eac55a2b00a8809c5268f5c446a25dcac6ebc",
+            "rng": "3e941257017543d142186a87f078b3df124a9001ce88aa86f917b2c46a8fb989",
+            "callback": "5e2724ea2efd302db308b84760a0e4c75524adb1b73961fe23b783cb5467e105",
+            "schedules": "09b3c1859f70a15204f0c7da436624d119d251ce7f64f1512a55789c715bd006",
+            "metrics": "46900fef415ca016f1f8b1857cfbc589eacc177f79786bc2dfe52e87785c68ef",
+            "next_batch": "dd3a47768b5253e65179f036738085bd03b4231f2af9ab97581fd9db10e5eb23"
+          },
+          "36": {
+            "parameters": "079cf217e535bdd61d90f07bc77d1f629018822bd4584cd656994884e514e51b",
+            "gradients": "0a3d1394fb1f9bddca5331b57f5b6709e3c22e21659f06d5321df63c13f338e2",
+            "missing_gradients": 4,
+            "pending": {
+              "fast": 0,
+              "slow": 0
+            },
+            "updates": {
+              "fast": 9,
+              "slow": 6
+            },
+            "progress": "6999849766db2aaa8597efe37a7c236ef48a955918790931964ead5f33f87056",
+            "adamw": "1ca4541ba01bc92d27abb4d2556a7ee863baa45dc0bce0649951f072da89f047",
+            "schedulers": "3ba27206ca22caf478f201b557109931d53ad5651082d1b6453440d5ee096a82",
+            "ema": "5998b2177711fcaa69bc2e1c8d5759c6adb498bbb54f2dc3172f35c9d4457bf8",
+            "rng": "54fe6d9bc23669924b9e2f1088c58a2aecfca856223ceacea1863867a7b3b72a",
+            "callback": "49a898afd43a66c2840afe3d6ee8f4b8bc6d918a81ceb290e2b5ee278d466078",
+            "schedules": "3882cc5b868b32f08bf694d6c917e40772f10fa195e3d4c5bef9020f1de041e0",
+            "metrics": "46900fef415ca016f1f8b1857cfbc589eacc177f79786bc2dfe52e87785c68ef",
+            "next_batch": null
+          }
+        },
+        "saves": [],
+        "load_seconds": 0.14142719842493534,
+        "final_accuracy": 0.51171875
+      },
+      {
+        "pid": 145568,
+        "checks": {
+          "21": {
+            "parameters": "4c22e0c59fa14ce922b3ef933a71f4b698f96f2c2c5c01f66e680a9d420ac631",
+            "gradients": "ceeac6aeba3ea550a943b27348a442e4d91bba148b02c01ba3235abc9a3f7fed",
+            "missing_gradients": 0,
+            "pending": {
+              "fast": 1,
+              "slow": 1
+            },
+            "updates": {
+              "fast": 5,
+              "slow": 3
+            },
+            "progress": "a9084a3288a475674806e7953ec686b4fd06340bc34d6dd2ff6994da680f0616",
+            "adamw": "b0106f002f8a46e113aefb0f966119700906c16edc17f58438dd34a325d5c468",
+            "schedulers": "822aff3b87b0933875e6935a5a797355c3dc32b1156bd5737dbbeb85dbf08af0",
+            "ema": "153512c6962ee2ff724d5a5dfac3a0a2a0607c211bd0704119e5e11d7708e42a",
+            "rng": "554caa9f417b81d7895459716f3f4dd75ba0e02cd9c1a683b980c09f31dd5613",
+            "callback": "f25731f0a6508c9852dd6e033b76914151c3d580404016d7aa890f6c6b07cb3e",
+            "schedules": "88c7af1235e074a3f15428e70e68b7677ff503c7ee47eb2fa47a5225a060bc99",
+            "metrics": "cc402f71adfa63c2717eb9933d1ff92ac2257b1b19cd04854f8b1ee8599638c5",
+            "next_batch": "77ac698288385b33b1e6e5a539ca356cf32c846f746e328497206d0f63204f36"
+          },
+          "24": {
+            "parameters": "504fdefc6b99064bc2a701ae42df75027eae72d8f7087f5a98ea5543298fa9ca",
+            "gradients": "0a3d1394fb1f9bddca5331b57f5b6709e3c22e21659f06d5321df63c13f338e2",
+            "missing_gradients": 4,
+            "pending": {
+              "fast": 0,
+              "slow": 0
+            },
+            "updates": {
+              "fast": 6,
+              "slow": 4
+            },
+            "progress": "51102fdb35419efb728a5fede34a36f7fd2a5e4237118fb72280ac721c3b9d8a",
+            "adamw": "2383ca099417c3bdcee61a5358a2f0461ae035aeb489154bfba6ec0135f52e58",
+            "schedulers": "643193bf351c7b2d613f7b0295494ff03fc1428222949b43d69db8c9c32c9ffa",
+            "ema": "b3ee795a5ca7d03308392cea121eac55a2b00a8809c5268f5c446a25dcac6ebc",
+            "rng": "3e941257017543d142186a87f078b3df124a9001ce88aa86f917b2c46a8fb989",
+            "callback": "927167af2394b6aa69b37bd9abee903738605b32afca8ac9770865b1efdbc6a1",
+            "schedules": "09b3c1859f70a15204f0c7da436624d119d251ce7f64f1512a55789c715bd006",
+            "metrics": "46900fef415ca016f1f8b1857cfbc589eacc177f79786bc2dfe52e87785c68ef",
+            "next_batch": "644383cf2947d85a10226d36fdcc85035ee5a88d465acdc80087357818d7073c"
+          },
+          "36": {
+            "parameters": "079cf217e535bdd61d90f07bc77d1f629018822bd4584cd656994884e514e51b",
+            "gradients": "0a3d1394fb1f9bddca5331b57f5b6709e3c22e21659f06d5321df63c13f338e2",
+            "missing_gradients": 4,
+            "pending": {
+              "fast": 0,
+              "slow": 0
+            },
+            "updates": {
+              "fast": 9,
+              "slow": 6
+            },
+            "progress": "6999849766db2aaa8597efe37a7c236ef48a955918790931964ead5f33f87056",
+            "adamw": "1ca4541ba01bc92d27abb4d2556a7ee863baa45dc0bce0649951f072da89f047",
+            "schedulers": "3ba27206ca22caf478f201b557109931d53ad5651082d1b6453440d5ee096a82",
+            "ema": "5998b2177711fcaa69bc2e1c8d5759c6adb498bbb54f2dc3172f35c9d4457bf8",
+            "rng": "54fe6d9bc23669924b9e2f1088c58a2aecfca856223ceacea1863867a7b3b72a",
+            "callback": "822fd44e78588b24740412db4a20f1a5876e51e5847bd1b1366959435626e3cf",
+            "schedules": "3882cc5b868b32f08bf694d6c917e40772f10fa195e3d4c5bef9020f1de041e0",
+            "metrics": "46900fef415ca016f1f8b1857cfbc589eacc177f79786bc2dfe52e87785c68ef",
+            "next_batch": null
+          }
+        },
+        "saves": [],
+        "load_seconds": 0.14768938114866614,
+        "final_accuracy": 0.51171875
+      }
+    ]
+  },
+  "exact_match": true
+}

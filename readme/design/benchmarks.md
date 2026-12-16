@@ -2,10 +2,10 @@
 
 [Architecture](training-architecture.md) · [Implementation backlog](implementation-backlog.md)
 
-These protocols define the evidence to collect as the architecture is built.
-The measurements below came from temporary design probes. The first backlog
-task is to make the comparisons reproducible in permanent fixtures. A passing
-probe is neither a production guarantee nor a substitute for a package test.
+These protocols define the evidence to collect for the training architecture.
+The measurements below came from temporary design probes. See the
+[verification matrix](implementation-status.md) for the implementation
+benchmarks, reproducible commands and remaining release gates.
 
 ## Measurement contract
 

@@ -1,5 +1,5 @@
 # Base Training Configuration Template
-# This template is intentionally generic and should work with dl-core alone.
+# Project components are registered from src/.
 
 seed: 2025
 deterministic: true
@@ -18,13 +18,14 @@ accelerator:
   type: cpu
 
 models:
-  resnet:
+  classifier:
+    type: resnet_example
     variant: resnet18
     pretrained: false
     num_classes: 2
 
 dataset:
-  name: standard
+  name: "project_dataset"
   classes: [class0, class1]
   num_classes: 2
   rdir: null
@@ -39,14 +40,18 @@ dataset:
       width: 64
 
 optimizers:
-  name: adamw
-  lr: 0.0001
-  weight_decay: 0.01
+  classifier:
+    type: adamw
+    models: [classifier]
+    lr: 0.0001
+    weight_decay: 0.01
 
 # schedulers:
-#   name: cosine
-#   T_max: 50
-#   eta_min: 1e-6
+#   decay:
+#     type: cosine
+#     optimizer: classifier
+#     T_max: 50
+#     eta_min: 1.0e-6
 
 # ema:
 #   enabled: true
@@ -55,12 +60,10 @@ optimizers:
 #   update_every: 1
 #   eval_with_ema: true
 #   save_in_checkpoint: true
-#   # EMA tracks runtime model keys, not the outer config key under models.
-#   # The standard trainer exposes its single prepared model as "main".
-#   models: [main]
+#   models: [classifier]
 
 trainer:
-  standard:
+  "project_trainer":
     iterations: 100  # One iteration consumes one training batch per rank.
     log_frequency: 20
     validation_frequency: 20
@@ -69,27 +72,32 @@ trainer:
     log_weights: false
 
 criterions:
-  crossentropy:
+  classification:
+    type: project_cross_entropy
 
 metric_managers:
-  standard:
-    num_classes: 2
-    best_metric_key: accuracy
+  classification:
+    type: generic
+    metrics: [accuracy, f1]
 
 callbacks:
   checkpoint:
+    type: checkpoint
     monitor: validation/accuracy
     mode: max
     save_best_only: true
 
   early_stopping:
+    type: early_stopping
     monitor: validation/accuracy
     mode: max
     patience: 10
     min_delta: 0.001
 
   metric_logger:
+    type: metric_logger
     log_frequency: 1
 
   local_metric_tracker:
+    type: local_metric_tracker
     log_frequency: 1

@@ -14,82 +14,20 @@ import time
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from dl_core import load_builtin_components, load_local_components
 from dl_core.core import (
     ACCELERATOR_REGISTRY,
-    CALLBACK_REGISTRY,
-    CRITERION_REGISTRY,
-    DATASET_REGISTRY,
     EXECUTOR_REGISTRY,
-    METRIC_MANAGER_REGISTRY,
-    MODEL_REGISTRY,
-    OPTIMIZER_REGISTRY,
     RLTrainer,
-    SCHEDULER_REGISTRY,
     TRAINER_REGISTRY,
 )
 from dl_core.core.registry import print_registry_info
+from dl_core.preflight import static_preflight, trainer_spec
 from dl_core.sweep.template import ensure_tracking_experiment_name
+from dl_core.utils.artifact_manager import load_launch_config as _load_run_config
+from dl_core.utils.config_names import resolve_config_run_name
 from dl_core.utils.config_validator import validate_config
 from dl_core.utils.logging import setup_logging
-
-
-def _load_run_config(config_path: Path) -> dict[str, Any]:
-    """Load one run config from YAML and attach the source path."""
-    with open(config_path, "r") as handle:
-        config = yaml.safe_load(handle) or {}
-
-    if not isinstance(config, dict):
-        raise ValueError("Top-level config must be a mapping")
-
-    config["_config_path"] = str(config_path)
-    return config
-
-
-def _resolve_trainer_name(config: dict[str, Any]) -> str:
-    """Return the configured trainer name or the standard default."""
-    trainer_config = config.get("trainer", {})
-    if isinstance(trainer_config, dict) and trainer_config:
-        return str(next(iter(trainer_config)))
-    return "standard"
-
-
-def _resolve_single_component_config(
-    config: dict[str, Any],
-    section_name: str,
-    *,
-    default_name: str | None = None,
-) -> tuple[str, dict[str, Any]] | None:
-    """Normalize a single-component config section."""
-    section_config = config.get(section_name, {})
-    if not section_config:
-        return None
-    if not isinstance(section_config, dict):
-        raise ValueError(f"'{section_name}' must be a dict")
-
-    if "name" in section_config:
-        component_name = str(section_config.get("name") or default_name or "main")
-        component_config = {
-            key: value for key, value in section_config.items() if key != "name"
-        }
-        return component_name, component_config
-
-    items = list(section_config.items())
-    if len(items) != 1:
-        raise ValueError(
-            f"'{section_name}' must define exactly one component for preflight"
-        )
-
-    component_key, component_config = items[0]
-    if not isinstance(component_config, dict):
-        raise ValueError(f"'{section_name}.{component_key}' must be a dict")
-
-    normalized_config = dict(component_config)
-    component_name = str(normalized_config.get("name") or component_key)
-    normalized_config.pop("name", None)
-    return component_name, normalized_config
 
 
 def _component_path(component_class: type[Any]) -> str:
@@ -114,7 +52,7 @@ def _run_preflight(
     mode: str,
     run_name: str,
 ) -> None:
-    """Resolve and safely instantiate configured components."""
+    """Inspect ordinary components statically or run the existing RL setup check."""
     tracking_config = config.get("tracking", {})
     if not isinstance(tracking_config, dict):
         tracking_config = {}
@@ -130,9 +68,9 @@ def _run_preflight(
     if not isinstance(runtime_config, dict):
         raise ValueError("'runtime' must be a mapping")
     output_dir = runtime_config.get("output_dir", "artifacts")
-    trainer_name = _resolve_trainer_name(config)
+    trainer_name, trainer_type, _ = trainer_spec(config)
 
-    trainer_class = TRAINER_REGISTRY.get_class(trainer_name)
+    trainer_class = TRAINER_REGISTRY.get_class(trainer_type)
     executor_class = EXECUTOR_REGISTRY.get_class(mode)
     accelerator_config = config.get("accelerator", {"type": "cpu"})
     accelerator_type = (
@@ -153,7 +91,7 @@ def _run_preflight(
 
         with TemporaryDirectory(prefix="dl-core-rl-preflight-") as temp_dir:
             preflight_config["runtime"]["output_dir"] = temp_dir
-            trainer = TRAINER_REGISTRY.get(trainer_name, preflight_config)
+            trainer = TRAINER_REGISTRY.get(trainer_type, preflight_config)
             try:
                 trainer.setup()
                 environment_entry = (
@@ -205,98 +143,8 @@ def _run_preflight(
         print("   No environment steps or training updates were run.")
         return
 
-    dataset_config = config.get("dataset", {})
-    if not isinstance(dataset_config, dict) or not dataset_config.get("name"):
-        raise ValueError("dataset.name is required for preflight")
-    dataset_config = dict(dataset_config)
-    dataset_config.setdefault("deterministic", config.get("deterministic", True))
-    dataset_name = str(dataset_config["name"])
-    dataset_class = DATASET_REGISTRY.get_class(dataset_name)
-    DATASET_REGISTRY.get(dataset_name, dataset_config)
-
-    models_config = config.get("models", {})
-    if not isinstance(models_config, dict) or not models_config:
-        raise ValueError("At least one model must be configured")
-
-    model_entries: list[str] = []
-    model_instances = []
-    for model_name, model_config in models_config.items():
-        resolved_config = dict(model_config or {})
-        model_class = MODEL_REGISTRY.get_class(model_name)
-        model = MODEL_REGISTRY.get(model_name, resolved_config)
-        parameter_count = sum(parameter.numel() for parameter in model.parameters())
-        model_entries.append(
-            f"{model_name} -> {_component_path(model_class)} ({parameter_count:,} params)"
-        )
-        model_instances.append(model)
-
-    criterion_entries: list[str] = []
-    criterions_config = config.get("criterions", {})
-    if not isinstance(criterions_config, dict):
-        raise ValueError("'criterions' must be a mapping")
-    for criterion_name, criterion_config in criterions_config.items():
-        resolved_config = dict(criterion_config or {})
-        resolved_config.setdefault("name", criterion_name)
-        criterion_class = CRITERION_REGISTRY.get_class(criterion_name)
-        CRITERION_REGISTRY.get(criterion_name, resolved_config)
-        criterion_entries.append(
-            f"{criterion_name} -> {_component_path(criterion_class)}"
-        )
-
-    optimizer_entry = None
-    optimizer_spec = _resolve_single_component_config(
-        config,
-        "optimizers",
-        default_name="adam",
-    )
-    optimizer = None
-    if optimizer_spec is not None:
-        optimizer_name, optimizer_config = optimizer_spec
-        optimizer_class = OPTIMIZER_REGISTRY.get_class(optimizer_name)
-        parameters = [
-            parameter
-            for model in model_instances
-            for parameter in model.parameters()
-            if parameter.requires_grad
-        ]
-        if not parameters:
-            raise ValueError("Configured models expose no trainable parameters")
-        optimizer = OPTIMIZER_REGISTRY.get(
-            optimizer_name,
-            parameters,
-            **optimizer_config,
-        )
-        optimizer_entry = f"{optimizer_name} -> {_component_path(optimizer_class)}"
-
-    scheduler_entry = None
-    scheduler_spec = _resolve_single_component_config(config, "schedulers")
-    if scheduler_spec is not None:
-        if optimizer is None:
-            raise ValueError("A scheduler requires an optimizer in preflight")
-        scheduler_name, scheduler_config = scheduler_spec
-        scheduler_class = SCHEDULER_REGISTRY.get_class(scheduler_name)
-        SCHEDULER_REGISTRY.get(scheduler_name, optimizer, **scheduler_config)
-        scheduler_entry = f"{scheduler_name} -> {_component_path(scheduler_class)}"
-
-    metric_manager_entries: list[str] = []
-    metric_managers_config = config.get("metric_managers", {})
-    if not isinstance(metric_managers_config, dict):
-        raise ValueError("'metric_managers' must be a mapping")
-    for manager_name in metric_managers_config:
-        manager_class = METRIC_MANAGER_REGISTRY.get_class(manager_name)
-        metric_manager_entries.append(
-            f"{manager_name} -> {_component_path(manager_class)}"
-        )
-
-    callback_entries: list[str] = []
-    callbacks_config = config.get("callbacks", {})
-    if not isinstance(callbacks_config, dict):
-        raise ValueError("'callbacks' must be a mapping")
-    for callback_name in callbacks_config:
-        callback_class = CALLBACK_REGISTRY.get_class(callback_name)
-        callback_entries.append(
-            f"{callback_name} -> {_component_path(callback_class)}"
-        )
+    components: dict[str, type] = {}
+    deferred = static_preflight(config, components=components)
 
     print("\n✓ Preflight complete")
     print(f"   Config: {config_path}")
@@ -307,19 +155,13 @@ def _run_preflight(
     print(f"   Executor: {mode} -> {_component_path(executor_class)}")
     print(f"   Accelerator: {accelerator_type} -> {_component_path(accelerator_class)}")
     print(f"   Trainer: {trainer_name} -> {_component_path(trainer_class)}")
-    print(f"   Dataset: {dataset_name} -> {_component_path(dataset_class)}")
-    _print_component_list("Models", model_entries)
-    _print_component_list("Criterions", criterion_entries)
-    if optimizer_entry is not None:
-        print(f"   Optimizer: {optimizer_entry}")
-    if scheduler_entry is not None:
-        print(f"   Scheduler: {scheduler_entry}")
-    _print_component_list("Metric managers", metric_manager_entries)
-    _print_component_list("Callbacks", callback_entries)
-    print("   No training was started.")
+    for path, component in components.items():
+        print(f"   {path} -> {_component_path(component)}")
+    _print_component_list("Deferred checks", deferred)
+    print("   Static checks only. No components were constructed or training started.")
 
 
-def main():
+def main() -> int:
     """Main orchestration function for single runs."""
     parser = argparse.ArgumentParser(
         description="Run one training configuration through the configured executor.",
@@ -355,7 +197,7 @@ Typical first use:
     parser.add_argument(
         "--name",
         type=str,
-        help="Run name (default: config filename without extension)",
+        help="Run name (default: runtime.name or config filename without extension)",
     )
 
     parser.add_argument(
@@ -430,26 +272,38 @@ Typical first use:
 
     # Validate config
     print("Validating configuration...")
-    is_valid = validate_config(str(config_path), verbose=True)
+    try:
+        run_config = (
+            _load_run_config(config_path, run_name=args.name)
+            if args.name else _load_run_config(config_path)
+        )
+        run_config["_config_path"] = str(config_path)
+    except Exception as exc:
+        print(f"✗ Config validation failed: {exc}")
+        return 1
+    is_valid = validate_config(run_config, verbose=True)
 
     if not is_valid:
         print("✗ Config validation failed. Aborting.")
         return 1
 
-    run_config = _load_run_config(config_path)
-
-    if args.validate_only:
-        try:
+    try:
+        run_name = resolve_config_run_name(run_config, config_path=config_path)
+        if not isinstance(run_name, str) or not run_name.strip():
+            raise ValueError("Run name must resolve to a nonempty string")
+        if args.validate_only:
             _run_preflight(
                 run_config,
                 config_path=config_path,
                 mode=args.mode,
-                run_name=args.name or config_path.stem,
+                run_name=run_name,
             )
             return 0
-        except Exception as exc:
-            print(f"✗ Preflight failed: {exc}")
-            return 1
+        if "dataset" in run_config:
+            static_preflight(run_config)
+    except Exception as exc:
+        print(f"✗ Preflight failed: {exc}")
+        return 1
 
     # Config log level takes priority over default CLI arg
     # Explicit CLI arg still overrides config
@@ -461,9 +315,6 @@ Typical first use:
         print(f"   Log level: {effective_log_level} (from config)")
     else:
         print(f"   Log level: {effective_log_level} (from CLI)")
-
-    # Determine run name (default to config filename without extension)
-    run_name = args.name or config_path.stem
 
     print("\n🚀 Training Run")
     print(f"   Config: {config_path}")

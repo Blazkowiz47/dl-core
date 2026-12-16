@@ -1,15 +1,18 @@
 """Simple local executor."""
 
 import json
-import yaml
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from dl_core.core import BaseExecutor, config_field, register_executor
 from dl_core.utils.artifact_manager import (
     get_run_artifact_dir,
+    has_resume_checkpoint,
+    load_launch_config,
+    save_launch_config,
     select_auto_resume_run_dir,
 )
+from dl_core.utils.config import ensure_launchable, resolve_config
 from dl_core.utils.config_names import (
     resolve_config_experiment_name,
     resolve_config_run_name,
@@ -83,20 +86,19 @@ class LocalExecutor(BaseExecutor):
         self, run_index: int, config_path: Path
     ) -> Tuple[List[str], Dict[str, Any]]:
         """Prepare a worker command and its local artifact metadata."""
-        # Read config from path at the start as suggested
-        with open(config_path, "r") as f:
-            run_config = yaml.safe_load(f)
-
-        # Inject sweep metadata
+        run_config = load_launch_config(config_path, run_name=self._single_run_name)
+        run_name = resolve_config_run_name(run_config, config_path=config_path)
+        if run_name in {".", ".."} or any(c in run_name for c in "/\\\x00\r\n"):
+            raise ValueError("Run name must be a single filename")
+        runtime = run_config.setdefault("runtime", {})
+        if runtime.get("name") != run_name:
+            runtime["name"] = run_name
+            run_config.mark_source("runtime.name", "launcher")
         self._inject_sweep_metadata(run_config)
-
-        # Save the modified config back to the same file
-        with open(config_path, "w") as f:
-            yaml.dump(run_config, f, sort_keys=False)
+        run_config = resolve_config(run_config)
 
         # Get launch command based on accelerator config
         runtime_config = run_config.get("runtime", {})
-        run_name = resolve_config_run_name(run_config, config_path=config_path)
         output_dir = runtime_config.get("output_dir", "artifacts")
         experiment_name = resolve_config_experiment_name(
             run_config,
@@ -108,7 +110,9 @@ class LocalExecutor(BaseExecutor):
             sweep_name = Path(sweep_file).stem
 
         trainer_config = run_config.get("trainer", {})
-        selected_trainer = next(iter(trainer_config.values()), {})
+        if len(trainer_config) > 1:
+            raise ValueError("Configure exactly one named trainer")
+        selected_trainer = next(iter(trainer_config.values()), None) or {}
         continue_model = selected_trainer.get("continue_model")
         if run_config.get("auto_resume_local") and not continue_model:
             artifact_dir = select_auto_resume_run_dir(
@@ -127,7 +131,20 @@ class LocalExecutor(BaseExecutor):
                 )
             )
         artifact_dir = artifact_dir.resolve()
-        cmd = self.build_command(str(config_path), run_config)
+        launch = artifact_dir / "launch_config.yaml"
+        reuse = launch.is_file() and (
+            config_path.resolve() == launch
+            or (not continue_model and (self.resume or has_resume_checkpoint(artifact_dir)))
+        )
+        if reuse:
+            run_config = load_launch_config(launch)
+        if not self.dry_run:
+            ensure_launchable(run_config)
+        if not reuse:
+            save_launch_config(run_config, artifact_dir, config_path)
+
+        run_config["_config_path"] = str(config_path)
+        cmd = self.build_command(str(launch), run_config)
         cmd_str = " ".join(cmd)
 
         # Run training

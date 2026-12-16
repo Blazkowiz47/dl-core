@@ -18,9 +18,12 @@ class AUCMetric(BaseMetric):
     Pure function implementation - no state, no distributed logic.
     Supports both binary and multiclass classification.
 
-    COMPUTATION MODE: GATHER_THEN_COMPUTE
-    This metric requires global data to compute ROC curve accurately.
+    Generic results use globally gathered scores and fractions. The legacy
+    two-array interface returns a percentage.
     """
+
+    bindings = {"scores": "roc.scores", "labels": "roc.labels"}
+    outputs = ("auc",)
 
     CONFIG_FIELDS = [
         config_field(
@@ -28,7 +31,8 @@ class AUCMetric(BaseMetric):
             "int",
             "Expected number of classes for AUC computation.",
             default=2,
-        )
+        ),
+        config_field("bins", "int", "Opt in to approximate binary AUROC over probability bins."),
     ]
 
     def __init__(self, config: Dict[str, Any] | None = None):
@@ -41,10 +45,13 @@ class AUCMetric(BaseMetric):
         """
         super().__init__(config)
         self.num_classes = self.config.get("num_classes", 2)
+        if "bins" in self.config:
+            self.bindings = {"histogram": "roc_histogram.histogram"}
 
     def compute(
-        self, predictions: np.ndarray, labels: np.ndarray, **kwargs: Any
-    ) -> Dict[str, float]:
+        self, inputs: dict[str, Any] | np.ndarray | None = None,
+        labels: np.ndarray | None = None, **kwargs: Any,
+    ) -> dict[str, float | None]:
         """
         Compute AUC from predictions and labels.
 
@@ -67,8 +74,38 @@ class AUCMetric(BaseMetric):
             >>> print(result)  # doctest: +SKIP
             {"auc": 100.0}
         """
+        key = self.outputs[0]
+        if isinstance(inputs, dict):
+            if "histogram" in inputs:
+                negative, positive = inputs["histogram"].double()
+                pairs = negative.sum() * positive.sum()
+                if not pairs:
+                    return {key: None}
+                wins = positive * (negative.cumsum(0) - negative / 2)
+                return {key: float(wins.sum() / pairs)}
+            scores = inputs["scores"].detach().double().cpu().numpy()
+            targets = inputs["labels"].detach().double().cpu().numpy()
+            if scores.ndim == 2 and scores.shape[1] in (1, 2):
+                scores = scores[:, -1]
+            classes = 2 if scores.ndim == 1 else scores.shape[1]
+            if not np.isfinite(scores).all():
+                return {key: float("nan")}
+            if not np.isin(targets, np.arange(classes)).all():
+                raise ValueError("AUROC labels must be valid class indices")
+            if len(np.unique(targets)) != classes:
+                return {key: None}
+            if classes == 2:
+                return {key: float(roc_auc_score(targets, scores))}
+            return {key: float(np.mean([
+                roc_auc_score(targets == label, scores[:, label])
+                for label in range(classes)
+            ]))}
+
+        predictions = kwargs["predictions"] if inputs is None else inputs
+        if labels is None:
+            raise TypeError("Legacy AUC expects labels")
         if len(predictions) == 0 or len(labels) == 0:
-            return {"auc": 0.0}
+            return {key: 0.0}
 
         try:
             if self.num_classes == 2:
@@ -90,9 +127,16 @@ class AUCMetric(BaseMetric):
                     labels, predictions, multi_class="ovr", average="macro"
                 )
 
-            return {"auc": float(auc) * 100.0}
+            return {key: float(auc) * 100.0}
 
         except ValueError as e:
             # Handle case where only one class is present or other issues
             self.log.warning(f"Could not compute AUC: {e}")
-            return {"auc": 0.0}
+            return {key: 0.0}
+
+
+@register_metric("auroc")
+class AUROCMetric(AUCMetric):
+    """Exact ROC area under the explicit auroc output key."""
+
+    outputs = ("auroc",)

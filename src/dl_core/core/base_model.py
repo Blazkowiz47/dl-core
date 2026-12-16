@@ -10,7 +10,15 @@ import numpy as np
 import torch
 from torch.nn import Module, Parameter
 
+from dl_core.contracts import (
+    Declaration,
+    TensorInput,
+    resolve_contract,
+    validate_contract,
+)
 from dl_core.core.config_metadata import config_field
+from dl_core.execution import execution_scope
+from dl_core.profiling import observe_inputs, observe_outputs
 
 # Module-level logger
 logger = logging.getLogger(__name__)
@@ -24,12 +32,15 @@ class BaseModel(Module, ABC):
     standardized dictionary outputs for maximum flexibility.
     """
 
+    inputs: Declaration = None
+    outputs: Declaration = None
+
     CONFIG_FIELDS = [
         config_field(
             "num_classes",
             "int",
             "Number of output classes produced by the model head.",
-            required=True,
+            required=False,
         ),
         config_field(
             "device",
@@ -58,57 +69,49 @@ class BaseModel(Module, ABC):
         # Extract common parameters
 
         self.device_name = config.get("device", "cuda")
-        self.num_classes = config["num_classes"]
+        self.num_classes = config.get("num_classes")
+        self._input_contract = resolve_contract(self.inputs, config)
+        self._output_contract = resolve_contract(self.outputs, config)
+        if isinstance(self._output_contract, TensorInput):
+            raise ValueError(f"{self.name}.outputs must declare a dictionary")
 
         self.logger.debug(f"Initialized {self.name} model with config: {config}")
 
     @abstractmethod
-    def compute_forward(self, batch_data: dict, **kwargs) -> Dict[str, torch.Tensor]:
-        """
-        Compute the actual forward pass.
-
-        This method must be implemented by subclasses to define the specific
-        model architecture forward pass.
-
-        Args:
-            batch_data: Dictionary containing batch inputs. Must contain 'data' key.
-                       May contain additional keys like 'metadata', 'path', etc.
-            **kwargs: Additional arguments for forward pass
-
-        Returns:
-            Dictionary containing model outputs. At minimum must contain:
-            - "probabilities": tensor (class probabilities)
-            - "logits": tensor (raw logits)
-            - "features": tensor (feature representations, or None)
-        Note:
-            - "probabilities" and "logits" must always be present.
-            - May also contain other auxiliary outputs.
-        """
+    def compute_forward(
+        self, batch_data: dict | torch.Tensor, **kwargs: Any
+    ) -> Dict[str, torch.Tensor]:
+        """Return named predictions for the declared dictionary or tensor input."""
         raise NotImplementedError("Subclasses must implement compute_forward method")
 
-    def forward(self, batch_data: dict, **kwargs) -> Dict[str, torch.Tensor]:
-        """
-        Forward pass with standardized dictionary output.
-
-        Args:
-            batch_data: Dictionary containing batch inputs. Must contain 'data' key.
-                       May contain additional keys like 'metadata', 'path', etc.
-            **kwargs: Additional arguments for forward pass
-
-        Returns:
-            Standardized model output dictionary:
-            {
-                "probabilities": torch.Tensor,  # Class probabilities
-                "logits": torch.Tensor,         # Raw logits
-                "features": torch.Tensor        # Feature representations (or None)
-            }
-        """
-
-        batch_size = self.validate_input(batch_data)
-        outputs = self.compute_forward(batch_data, **kwargs)
-        self.validate_outputs(outputs, batch_size)
-
-        return outputs
+    def forward(
+        self, batch_data: dict | torch.Tensor, **kwargs: Any
+    ) -> Dict[str, torch.Tensor]:
+        """Share symbolic dimensions across the boundaries of one invocation."""
+        name = getattr(self, "instance_name", self.name)
+        with execution_scope(component_type="model", component_name=name):
+            observe_inputs(batch_data)
+            if kwargs:
+                observe_inputs({"kwargs": kwargs})
+            legacy = self._input_contract is None and self._output_contract is None
+            if legacy:
+                batch_size = self.validate_input(batch_data)
+            else:
+                bindings = validate_contract(
+                    self._input_contract or {}, batch_data, path=f"{name}.inputs"
+                )
+            outputs = self.compute_forward(batch_data, **kwargs)
+            if legacy:
+                self.validate_outputs(outputs, batch_size)
+            else:
+                validate_contract(
+                    self._output_contract or {},
+                    outputs,
+                    path=f"{name}.outputs",
+                    bindings=bindings,
+                )
+            observe_outputs(outputs)
+            return outputs
 
     def validate_outputs(self, outputs, batch_size: int) -> None:
         """
@@ -119,14 +122,9 @@ class BaseModel(Module, ABC):
         Raises:
             AssertionError: If outputs do not conform to expected format
         """
+        validate_contract({}, outputs, path=f"{self.name}.outputs")
         if batch_size == -1:
-            # Skip validation if batch size could not be inferred
             return
-
-        # Validate that compute_forward returns a dictionary
-        assert isinstance(outputs, dict), (
-            f"{self.name}.compute_forward() must return a dictionary, got {type(outputs)}"
-        )
 
         assert "probabilities" in outputs, (
             f"{self.name}.compute_forward() must return 'probabilities' key"
@@ -241,25 +239,19 @@ class BaseModel(Module, ABC):
         self.eval()
 
         with torch.no_grad():
-            output = self(dummy_input)
+            if isinstance(self._input_contract, TensorInput):
+                output = self(dummy_input)
+            else:
+                key = next(iter(self._input_contract or {"data": None}))
+                output = self({key: dummy_input})
 
-        # Restore training mode
         if was_training:
             self.train()
-
-        # Extract shapes from standardized output
-        shapes = {}
-
-        if output["probabilities"] is not None:
-            shapes["probabilities"] = list(output["probabilities"].shape)
-
-        if output["logits"] is not None:
-            shapes["logits"] = list(output["logits"].shape)
-
-        if output["features"] is not None:
-            shapes["features"] = list(output["features"].shape)
-
-        return shapes
+        return {
+            key: list(value.shape)
+            for key, value in output.items()
+            if isinstance(value, torch.Tensor)
+        }
 
     def freeze_backbone(self) -> None:
         """

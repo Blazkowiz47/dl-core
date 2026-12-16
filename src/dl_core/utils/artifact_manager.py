@@ -7,12 +7,67 @@ ensuring consistent output structure across all experiments.
 
 import json
 import shutil
-from datetime import datetime
 from logging import getLogger
 from pathlib import Path
 from typing import Any
 
 import yaml
+
+from .config import (
+    Config, load_composed, load_yaml, resolve_config, snapshot_config,
+    write_config_snapshot,
+)
+
+
+def load_launch_config(path: Path, *, run_name: str | None = None) -> Config:
+    """Read an experiment or frozen run and retain its declaration sources."""
+    config = load_composed(path)
+    sources = (
+        path.with_name("config_sources.json")
+        if path.name == "launch_config.yaml"
+        else path.with_suffix(".sources.json")
+    )
+    if sources.is_file():
+        metadata = json.loads(sources.read_text(encoding="utf-8"))
+        for key, entry in metadata.items():
+            config.sources[key] = {
+                field: entry[field] for field in ("source", "dependencies", "sensitive")
+                if field in entry
+            }
+    if run_name is not None:
+        runtime = config.setdefault("runtime", {})
+        if not isinstance(runtime, dict):
+            raise ValueError("runtime must be a mapping")
+        if runtime.get("name") != run_name:
+            runtime["name"] = run_name
+            config.mark_source("runtime.name", "launcher")
+    resolved = resolve_config(config)
+    if run_name is not None:
+        name = resolved["runtime"]["name"]
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Run name must resolve to a nonempty string")
+    return resolved
+
+
+def save_launch_config(
+    config: dict[str, Any], directory: Path, source: Path | None = None
+) -> None:
+    """Save the original declaration separately from the static dispatch inputs."""
+    original = directory / "config.yaml"
+    if source and source.name == "launch_config.yaml":
+        # A remote executor can stage these files outside the worker's run root.
+        sibling = source.with_name("config.yaml")
+        if sibling.is_file():
+            source = sibling
+    declaration = load_yaml(source) if source and source.is_file() else config
+    if not source or source.resolve() != original.resolve():
+        directory.mkdir(parents=True, exist_ok=True)
+        sanitized = snapshot_config(declaration, sources=getattr(config, "sources", {}))
+        original.write_text(
+            yaml.safe_dump(sanitized, sort_keys=False),
+            encoding="utf-8",
+        )
+    write_config_snapshot(config, directory)
 
 
 class ArtifactManager:
@@ -26,7 +81,10 @@ class ArtifactManager:
 
     Directory Structure:
         output_dir/runs/run_name/
-        ├── config.yaml                # Saved run config
+        ├── config.yaml                # Original declaration
+        ├── launch_config.yaml         # Composed dispatch inputs
+        ├── resolved_config.yaml       # Effective runtime settings
+        ├── config_sources.json        # Declaration and dependency metadata
         ├── epoch_1/                   # Epoch-scoped artifacts
         │   ├── checkpoint.pth
         │   ├── metrics/
@@ -178,30 +236,15 @@ class ArtifactManager:
         return self.run_dir / "final"
 
     def save_config(self, config: dict[str, Any]) -> None:
-        """
-        Save run configuration.
-
-        Args:
-            config: Configuration dictionary to save
-        """
-        config_path = self.run_dir / "config.yaml"
-
-        # Add metadata
-        config_with_metadata = {
-            "run_metadata": {
-                "run_name": self.run_name,
-                "experiment_name": self.experiment_name,
-                "sweep_name": self.sweep_name,
-                "created_at": datetime.now().isoformat(),
-                "artifact_dir": str(self.run_dir),
-            },
-            **config,
-        }
-
-        with open(config_path, "w") as f:
-            yaml.dump(config_with_metadata, f, default_flow_style=False, indent=2)
-
-        self.logger.info(f"Saved config to {config_path}")
+        """Capture direct worker inputs without replacing a pre-dispatch snapshot."""
+        launch = self.run_dir / "launch_config.yaml"
+        source = Path(config["_config_path"]) if config.get("_config_path") else None
+        if launch.is_file() and (
+            config.get("auto_resume_local") or (source and source.resolve() == launch.resolve())
+        ):
+            return
+        save_launch_config(config, self.run_dir, source)
+        self.logger.info(f"Saved launch configuration to {launch}")
 
     def _write_json(self, path: Path, data: dict[str, Any]) -> Path:
         """Write JSON data to one resolved artifact path."""
@@ -587,6 +630,18 @@ def get_legacy_run_artifact_dir(
     return str(output_root / run_name)
 
 
+def has_resume_checkpoint(run_dir: Path) -> bool:
+    """Detect a recovery pointer or legacy checkpoint without loading its payload."""
+    from dl_core.utils.checkpoint_utils import find_checkpoint_candidates_local
+
+    directory = run_dir / "final" / "checkpoints"
+    return (
+        (directory / "latest.json").is_file()
+        or (directory / "previous.json").is_file()
+        or bool(find_checkpoint_candidates_local(str(directory)))
+    )
+
+
 def select_auto_resume_run_dir(
     run_name: str,
     output_dir: str,
@@ -597,8 +652,6 @@ def select_auto_resume_run_dir(
     sweep_file: str | None = None,
 ) -> Path:
     """Select the first existing run root with checkpoints without loading them."""
-    from dl_core.utils.checkpoint_utils import find_checkpoint_candidates_local
-
     output_root = Path(output_dir)
     current = Path(
         get_run_artifact_dir(run_name, output_dir, experiment_name, sweep_name)
@@ -626,8 +679,7 @@ def select_auto_resume_run_dir(
         )
 
     for run_dir in dict.fromkeys(candidates):
-        checkpoint_dir = run_dir / "final" / "checkpoints"
-        if find_checkpoint_candidates_local(str(checkpoint_dir)):
+        if has_resume_checkpoint(run_dir):
             return run_dir
     return current
 

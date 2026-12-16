@@ -18,6 +18,8 @@ import yaml
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from dl_core.utils.config import resolve_value, snapshot_config
+
 
 def convert_numeric_strings(obj: Any) -> Any:
     """
@@ -337,6 +339,27 @@ def load_experiment_presets(sweep_path: Optional[str] = None) -> Dict[str, Any]:
     return {}
 
 
+def resolve_preset_references(params: dict, preset_configs: dict) -> dict:
+    """Expand nested preset references without sharing mutable definitions."""
+    def expand(value: Any, chain: tuple[str, ...]) -> Any:
+        if isinstance(value, str) and value.startswith("preset:"):
+            name = value.removeprefix("preset:")
+            if name in chain:
+                raise ValueError(f"Preset cycle: {' -> '.join((*chain, name))}")
+            try:
+                selected = deep_get(preset_configs, name)
+            except KeyError as error:
+                raise ValueError(f"Preset '{name}' not found in presets.") from error
+            return expand(selected, (*chain, name))
+        if isinstance(value, list):
+            return [expand(item, chain) for item in value]
+        if isinstance(value, dict):
+            return {key: expand(item, chain) for key, item in value.items()}
+        return value
+
+    return expand(params or {}, ())
+
+
 def resolve_conditional_values(
     grid: Dict[str, Any], base_config: dict
 ) -> Dict[str, Any]:
@@ -361,17 +384,14 @@ def resolve_conditional_values(
             if value.startswith("same_as:"):
                 ref_key = value.replace("same_as:", "")
                 if ref_key in grid:
+                    if snapshot_config({ref_key: grid[ref_key]})[ref_key] != grid[ref_key]:
+                        raise ValueError(f"Cannot select secret grid value {ref_key}")
                     resolved_grid[key] = grid[ref_key]
                 else:
                     raise ValueError(f"Reference key '{ref_key}' not found in grid")
             elif value.startswith("from_config:"):
                 config_path = value.replace("from_config:", "")
-                try:
-                    resolved_grid[key] = deep_get(base_config, config_path)
-                except KeyError:
-                    raise ValueError(
-                        f"Config path '{config_path}' not found in base config"
-                    )
+                resolved_grid[key] = resolve_value(base_config, "${" + config_path + "}")
             else:
                 resolved_grid[key] = value
         else:
@@ -407,7 +427,7 @@ def validate_grid_syntax(grid: Dict[str, Any]) -> List[str]:
             if value.startswith("same_as:") or value.startswith("from_config:"):
                 continue
 
-        if not isinstance(value, (list, str, int, float, dict)):
+        if value is not None and not isinstance(value, (list, str, int, float, dict)):
             errors.append(f"Invalid value type for {key}: {type(value)}")
 
     return errors

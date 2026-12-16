@@ -1,0 +1,11 @@
+# Keep overrides small so component and data changes flow through from base.
+extends: ../configs/base.yaml
+
+dataset:
+  batch_size: 4
+
+trainer:
+  "project_trainer":
+    iterations: 3
+    log_frequency: 1
+    validation_frequency: 2

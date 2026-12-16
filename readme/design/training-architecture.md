@@ -3,8 +3,9 @@
 **Design v1 · Target architecture · Baseline 0.1.16**
 
 This document records the design for dataset-driven training in `dl-core`.
-Examples describe proposed interfaces. Use the [current guides](../README.md)
-for released behavior. The [implementation backlog](implementation-backlog.md)
+Examples illustrate design intent. Use the [current guides](../README.md)
+for the source checkout and the [verification matrix](implementation-status.md)
+for tested environments. The [implementation backlog](implementation-backlog.md)
 defines delivery order and acceptance tests. The [benchmark plan](benchmarks.md)
 separates exploratory evidence from the tests needed before release.
 

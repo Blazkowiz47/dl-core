@@ -7,7 +7,7 @@ from typing import Any
 
 import torch
 
-from .base_trainer import EpochTrainer
+from .iteration_trainer import Trainer
 
 
 @dataclass
@@ -20,16 +20,27 @@ class SequenceStepOutput:
     batch_data_updates: dict[str, Any] = field(default_factory=dict)
 
 
-class SequenceTrainer(EpochTrainer):
+class SequenceTrainer(Trainer):
     """
-    Epoch-based trainer foundation for sequence and NLP workloads.
+    Trainer foundation for sequence and NLP workloads.
 
-    This subclass reuses the standard epoch loop while adding sequence-aware
+    This subclass reuses the standard training loop while adding sequence-aware
     helpers for padded token batches plus dedicated sequence step hooks.
     Subclasses can either override the regular ``train_step`` /
     ``validation_step`` / ``test_step`` methods directly, or implement the
     ``sequence_*_step`` hooks and return ``SequenceStepOutput`` objects.
     """
+
+    carry_state: dict[str, Any] | None = None
+
+    def get_recovery_state(self) -> dict[str, Any]:
+        """Capture any recurrent state retained by the training hook."""
+        return {"carry_state": self.carry_state}
+
+    def load_recovery_state(self, state: dict[str, Any]) -> None:
+        """Restore retained sequence tensors on the active device."""
+        carry = state["carry_state"]
+        self.carry_state = self.accelerator.to_device(dict(carry)) if carry is not None else None
 
     @property
     def sequence_config(self) -> dict[str, Any]:
@@ -92,7 +103,7 @@ class SequenceTrainer(EpochTrainer):
         self,
         batch_data: dict[str, torch.Tensor],
         batch_idx: int,
-    ) -> dict[str, float]:
+    ) -> dict[str, Any]:
         """Dispatch one training step through the sequence step hook."""
 
         step_output = self.sequence_train_step(batch_data, batch_idx)
@@ -102,7 +113,7 @@ class SequenceTrainer(EpochTrainer):
             step_output,
         )
 
-    def test_step(self, batch_data: dict[str, torch.Tensor]) -> dict[str, float]:
+    def test_step(self, batch_data: dict[str, torch.Tensor]) -> dict[str, Any]:
         """Dispatch one test step through the sequence step hook."""
 
         step_output = self.sequence_test_step(batch_data)
@@ -111,7 +122,7 @@ class SequenceTrainer(EpochTrainer):
     def validation_step(
         self,
         batch_data: dict[str, torch.Tensor],
-    ) -> dict[str, float]:
+    ) -> dict[str, Any]:
         """Dispatch one validation step through the sequence step hook."""
 
         step_output = self.sequence_validation_step(batch_data)
@@ -178,13 +189,13 @@ class SequenceTrainer(EpochTrainer):
         split: str,
         batch_data: dict[str, Any],
         step_output: SequenceStepOutput,
-    ) -> dict[str, float]:
+    ) -> dict[str, Any]:
         """Convert a structured sequence step output into scalar metrics."""
 
         if step_output.batch_data_updates:
             batch_data.update(step_output.batch_data_updates)
 
-        step_metrics = {
+        step_metrics: dict[str, Any] = {
             key: float(value) for key, value in step_output.metrics.items()
         }
 
@@ -193,12 +204,10 @@ class SequenceTrainer(EpochTrainer):
 
         probabilities = step_output.probabilities
         if probabilities is not None:
-            if self.metric_managers:
-                for manager in self.metric_managers.values():
-                    manager.update(split, probabilities, batch_data)
+            step_metrics["probabilities"] = probabilities
             step_metrics["probabilities_tensor"] = probabilities
 
-        return step_metrics
+        return self._step_outputs(split, batch_data, step_metrics)
 
     def _loss_to_float(self, loss: torch.Tensor | float) -> float:
         """Convert a scalar tensor or float loss into a Python float."""

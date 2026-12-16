@@ -218,6 +218,7 @@ EPISODE_MANAGER_REGISTRY = ComponentRegistry("EpisodeManager")
 CALLBACK_REGISTRY = ComponentRegistry("Callback")
 ACCELERATOR_REGISTRY = ComponentRegistry("Accelerator")
 METRIC_REGISTRY = ComponentRegistry("Metric")
+METRIC_STATE_REGISTRY = ComponentRegistry("MetricState")
 AUGMENTATION_REGISTRY = ComponentRegistry("Augmentation")
 SAMPLER_REGISTRY = ComponentRegistry("Sampler")
 OPTIMIZER_REGISTRY = ComponentRegistry("Optimizer")
@@ -239,6 +240,7 @@ COMPONENT_REGISTRIES = (
     CALLBACK_REGISTRY,
     ACCELERATOR_REGISTRY,
     METRIC_REGISTRY,
+    METRIC_STATE_REGISTRY,
     AUGMENTATION_REGISTRY,
     SAMPLER_REGISTRY,
     OPTIMIZER_REGISTRY,
@@ -299,6 +301,11 @@ def register_accelerator(names: Union[str, List[str]]):
 def register_metric(names: Union[str, List[str]]):
     """Convenience decorator for registering metrics."""
     return METRIC_REGISTRY.register(names)
+
+
+def register_metric_state(names: Union[str, List[str]]):
+    """Register a reusable metric accumulator."""
+    return METRIC_STATE_REGISTRY.register(names)
 
 
 def register_augmentation(names: Union[str, List[str]]):
@@ -366,6 +373,7 @@ def get_all_registered_components() -> Dict[str, List[str]]:
         "callbacks": CALLBACK_REGISTRY.list_registered(),
         "accelerator": ACCELERATOR_REGISTRY.list_registered(),
         "metric": METRIC_REGISTRY.list_registered(),
+        "metric_states": METRIC_STATE_REGISTRY.list_registered(),
         "augmentations": AUGMENTATION_REGISTRY.list_registered(),
         "samplers": SAMPLER_REGISTRY.list_registered(),
         "optimizers": OPTIMIZER_REGISTRY.list_registered(),

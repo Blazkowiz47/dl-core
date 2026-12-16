@@ -6,6 +6,7 @@ import importlib.util
 from pathlib import Path
 
 import pytest
+import torch
 
 import dl_core.component_scaffold as component_scaffold
 from dl_core import load_builtin_components, load_local_components
@@ -17,6 +18,7 @@ from dl_core.core import (
     EXECUTOR_REGISTRY,
     METRIC_MANAGER_REGISTRY,
     METRIC_REGISTRY,
+    METRIC_STATE_REGISTRY,
     MODEL_REGISTRY,
     OPTIMIZER_REGISTRY,
     SAMPLER_REGISTRY,
@@ -251,12 +253,35 @@ def test_cli_add_metric_defaults_to_editable_compute_template(tmp_path: Path) ->
 
     assert "from dl_core.core import BaseMetric" in component_text
     assert "def compute(" in component_text
-    assert "np.ndarray" in component_text
+    assert 'bindings = {"matrix": "classification.matrix"}' in component_text
+    assert "inputs: dict[str, Any]" in component_text
 
     load_builtin_components()
     load_local_components(target_dir / "configs" / "base.yaml")
 
     assert METRIC_REGISTRY.get_class("eer_metric").__name__ == "EerMetricMetric"
+    manager = METRIC_MANAGER_REGISTRY.get(
+        "generic", {"metrics": ["eer_metric"], "num_classes": 2}
+    )
+    manager.update(
+        "validation",
+        {"logits": torch.tensor([[0.0, 1.0], [0.0, 2.0]])},
+        {"label": torch.tensor([0, 1])},
+    )
+    assert manager.compute("validation") == {"misclassification_rate": 0.5}
+
+
+def test_cli_add_metric_state_accumulates_and_merges(tmp_path: Path) -> None:
+    """A generated state binds the sample labels and owns mergeable counts."""
+    target_dir = create_experiment_scaffold("state-demo", root_dir=str(tmp_path))
+    assert cli_main(["add", "metric_state", "sample_count", "--root-dir", str(target_dir)]) == 0
+    load_local_components(target_dir / "configs" / "base.yaml")
+    first = METRIC_STATE_REGISTRY.get("sample_count", {})
+    second = METRIC_STATE_REGISTRY.get("sample_count", {})
+    first.update({"labels": torch.tensor([0, 1])})
+    second.update({"labels": torch.tensor([1])})
+    first.merge(second)
+    assert first.contributions()["count"].item() == 3
 
 
 def test_cli_add_criterion_defaults_to_compute_loss_template(tmp_path: Path) -> None:
@@ -279,6 +304,8 @@ def test_cli_add_criterion_defaults_to_compute_loss_template(tmp_path: Path) -> 
 
     assert "from dl_core.core import BaseCriterion" in component_text
     assert "def compute_loss(" in component_text
+    assert 'inputs = ("logits", "label")' in component_text
+    assert 'outputs = ("loss",)' in component_text
 
     load_builtin_components()
     load_local_components(target_dir / "configs" / "base.yaml")
@@ -309,7 +336,8 @@ def test_cli_add_model_defaults_to_compute_forward_template(tmp_path: Path) -> N
     assert "# 1. Retrieve and prepare values from batch_data." in component_text
     assert "# 2. Run the prepared values through the model elements." in component_text
     assert "# 3. Build and return the final output dictionary." in component_text
-    assert "'probabilities': ..., 'logits': ..., 'features': ..." in component_text
+    assert 'inputs = ("image",)' in component_text
+    assert 'outputs = ("logits",)' in component_text
 
     load_builtin_components()
     load_local_components(target_dir / "configs" / "base.yaml")
@@ -412,8 +440,7 @@ def test_supported_trainer_scaffold_bases_are_available() -> None:
     """Trainer scaffolds should expose the built-in peer base flavors."""
 
     assert component_scaffold.list_supported_trainer_bases() == [
-        "epochtrainer",
-        "iterationtrainer",
+        "trainer",
         "nlptrainer",
         "acttrainer",
         "rltrainer",
@@ -427,8 +454,8 @@ def test_removed_base_trainer_scaffold_alias_is_rejected() -> None:
         component_scaffold.normalize_trainer_base("basetrainer")
 
 
-def test_cli_add_trainer_defaults_to_iteration_trainer(tmp_path: Path) -> None:
-    """Trainer scaffolds should default to the iteration-based trainer base."""
+def test_cli_add_trainer_defaults_to_trainer(tmp_path: Path) -> None:
+    """Trainer scaffolds use the shared loop and return named tensors."""
     target_dir = create_experiment_scaffold("trainer-demo", root_dir=str(tmp_path))
 
     exit_code = cli_main(
@@ -445,9 +472,13 @@ def test_cli_add_trainer_defaults_to_iteration_trainer(tmp_path: Path) -> None:
     component_path = target_dir / "src" / "trainers" / "arcvein.py"
     component_text = component_path.read_text()
 
-    assert "from dl_core.core import IterationTrainer" in component_text
-    assert "class ArcVeinTrainer(IterationTrainer):" in component_text
-    assert "def setup_model(self) -> None:" in component_text
+    assert "from dl_core.core import Trainer" in component_text
+    assert "class ArcVeinTrainer(Trainer):" in component_text
+    assert "def setup_model(" not in component_text
+    assert "def forward_step(" in component_text
+    assert "def test_step(" in component_text
+    assert 'self.criterions["classification"]' in component_text
+    assert 'self.optimizer_step("classifier")' in component_text
     assert "def train_step(" in component_text
     assert "def validation_step(" in component_text
 
@@ -480,8 +511,8 @@ def test_cli_add_trainer_supports_explicit_epoch_base(tmp_path: Path) -> None:
     component_path = target_dir / "src" / "trainers" / "epocharc.py"
     component_text = component_path.read_text()
 
-    assert "from dl_core.core import EpochTrainer" in component_text
-    assert "class EpochArcTrainer(EpochTrainer):" in component_text
+    assert "from dl_core.core import Trainer" in component_text
+    assert "class EpochArcTrainer(Trainer):" in component_text
     assert "def train_step(" in component_text
 
 
@@ -509,8 +540,8 @@ def test_cli_add_trainer_supports_iteration_base(tmp_path: Path) -> None:
     component_path = target_dir / "src" / "trainers" / "streamarc.py"
     component_text = component_path.read_text()
 
-    assert "from dl_core.core import IterationTrainer" in component_text
-    assert "class StreamArcTrainer(IterationTrainer):" in component_text
+    assert "from dl_core.core import Trainer" in component_text
+    assert "class StreamArcTrainer(Trainer):" in component_text
     assert "def train_step(" in component_text
 
 

@@ -45,6 +45,7 @@ class ExponentialMovingAverage:
         self.update_every = update_every
         self.save_in_checkpoint = save_in_checkpoint
         self.step_count = 0
+        self.optimizer_steps: dict[str, int] = {}
 
         self.shadow_params: Dict[str, Dict[str, torch.Tensor]] = {}
         self.backup_params: Dict[str, Dict[str, torch.Tensor]] = {}
@@ -60,18 +61,24 @@ class ExponentialMovingAverage:
                 model_shadow[name] = param.detach().clone().to(torch.float32)
             self.shadow_params[model_key] = model_shadow
 
-    def update(self) -> bool:
-        """
-        Update EMA from current model parameters.
-
-        Returns:
-            True if an update was applied, otherwise False
-        """
-        self.step_count += 1
-
-        if self.step_count <= self.update_after_step:
+    def update_for_optimizer(self, name: str, optimizer: torch.optim.Optimizer) -> bool:
+        """Advance only shadows owned by this optimizer, on its own cadence."""
+        owned = {p for group in optimizer.param_groups for p in group["params"]}
+        if not any(p in owned for model in self.models.values() for p in model.parameters()):
             return False
-        if self.step_count % self.update_every != 0:
+        self.optimizer_steps[name] = self.optimizer_steps.get(name, 0) + 1
+        return self.update(owned=owned, step=self.optimizer_steps[name])
+
+    def update(
+        self, *, owned: set[nn.Parameter] | None = None, step: int | None = None
+    ) -> bool:
+        """Update all shadows or the subset owned by a named optimizer."""
+        self.step_count += 1
+        if step is None:
+            step = self.step_count
+        if step <= self.update_after_step:
+            return False
+        if step % self.update_every != 0:
             return False
 
         with torch.no_grad():
@@ -79,6 +86,8 @@ class ExponentialMovingAverage:
             for model_key, model in self.models.items():
                 shadow = self.shadow_params[model_key]
                 for name, param in model.named_parameters():
+                    if owned is not None and param not in owned:
+                        continue
                     if name not in shadow or not param.is_floating_point():
                         continue
                     param_data = param.detach().to(dtype=torch.float32)
@@ -144,6 +153,7 @@ class ExponentialMovingAverage:
             "update_after_step": self.update_after_step,
             "update_every": self.update_every,
             "step_count": self.step_count,
+            "optimizer_steps": self.optimizer_steps.copy(),
             "shadow_params": shadow_cpu,
         }
 
@@ -179,6 +189,7 @@ class ExponentialMovingAverage:
         )
         self.update_every = int(state_dict.get("update_every", self.update_every))
         self.step_count = int(state_dict.get("step_count", self.step_count))
+        self.optimizer_steps = dict(state_dict.get("optimizer_steps", {}))
 
         shadow_params = state_dict.get("shadow_params")
         if not isinstance(shadow_params, dict):

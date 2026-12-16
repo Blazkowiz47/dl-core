@@ -1,14 +1,19 @@
-"""Epoch-based trainer foundation with pluggable metric managers."""
+"""Shared ordinary training setup, evaluation, diagnostics and artifacts."""
 
+from __future__ import annotations
+
+import hashlib
+import json
 import logging
 import os
 import time
 import traceback
-from abc import ABC, abstractmethod
+import uuid
 from collections.abc import Mapping
 from contextlib import contextmanager, nullcontext
 from itertools import islice
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, Iterator
 
 import numpy as np
@@ -24,6 +29,11 @@ from dl_core.core import BaseAccelerator, BaseCriterion, BaseModel, BaseWrapper
 from dl_core.core.base_callback import Callback, CallbackList
 from dl_core.core.config_metadata import config_field
 from dl_core.core.base_metric_manager import BaseMetricManager
+from dl_core.diagnostics.distributed import collective_site
+from dl_core.execution import ExecutionContext, TrainingState, current_context, execution_scope
+from dl_core.execution.monitoring import MetricResult, MetricStatus
+from dl_core.profiling import observe_inputs, trace_step
+from dl_core.utils.config import resolve_config, snapshot_config, write_config_snapshot
 from dl_core.utils import (
     MeterTracker,
     set_seeds,
@@ -40,11 +50,12 @@ from dl_core.utils.checkpoint_utils import (
 )
 from dl_core.utils.artifact_manager import select_auto_resume_run_dir
 
+from .components import ComponentDefaults, component_specs
+from .optimization import Optimization
 from .registry import (
     ACCELERATOR_REGISTRY,
     CALLBACK_REGISTRY,
     DATASET_REGISTRY,
-    METRIC_MANAGER_REGISTRY,
 )
 
 
@@ -59,57 +70,8 @@ logger = logging.getLogger(__name__)
 _INTERRUPT_ENV_KEY = "DL_CORE_INTERRUPT_REASON"
 
 
-class EpochTrainer(ABC):
-    """
-    Epoch-based trainer base class for supervised training workloads.
-
-    Provides standardized training pipeline with:
-    - Dictionary-based interfaces for models, criterions, optimizers, schedulers
-    - Pluggable metric management for different domains
-    - Multi-GPU training support via accelerators
-    - Checkpoint management with full state preservation
-    - Callback system for extensibility
-    - Automatic meter tracking for step metrics
-
-    Architecture:
-        - Public methods: High-level interface (train_epoch, save_checkpoint, etc.)
-        - Internal methods: Implementation details (prefixed with _)
-        - Abstract methods: Must implement in subclasses (train_step, setup_model, etc.)
-        - Hook methods: Optional overrides (preprocess_batch, generate_epoch_logs, etc.)
-
-    Subclass Requirements:
-        Must implement:
-        - setup_model() - Initialize models in self.models dict
-        - setup_criterion() - Initialize loss functions in self.criterions dict
-        - setup_optimizer() - Initialize optimizers in self.optimizers dict
-        - setup_scheduler() - Initialize LR schedulers in self.schedulers dict
-        - train_step() - Per-batch training logic
-        - test_step() - Per-batch test/evaluation logic
-        - validation_step() - Per-batch validation logic
-
-    Optional Overrides:
-        - preprocess_batch() - Custom batch preprocessing
-        - generate_epoch_logs() - Custom epoch-level metrics
-        - register_model_states() - Custom checkpoint state handling
-        - load_model_states() - Custom checkpoint loading
-        - select_checkpoint() - Choose checkpoint used for post-training work
-        - post_training() - Run completed-training evaluation or export work
-
-    Usage:
-        class MyTrainer(EpochTrainer):
-            def setup_model(self):
-                self.models['main'] = MyModel(self.config)
-
-            def train_step(self, batch_data, batch_idx):
-                output = self.models['backbone'](batch_data['image'])
-                loss = self.criterions['ce'](output, batch_data['label'])
-                self.accelerator.backward(loss)
-                self.accelerator.optimizer_step(self.optimizers['main'], self.model)
-                return {'loss': loss.item()}
-
-        trainer = MyTrainer(config)
-        trainer.run()
-    """
+class BaseTrainer(ComponentDefaults, Optimization):
+    """Own experiment components and shared operations for ordinary trainers."""
 
     REQUIRES_EPOCHS = True
     PROGRESS_UNIT = "epoch"
@@ -211,7 +173,12 @@ class EpochTrainer(ABC):
             "Dataset is not initialized. Call setup_dataset() first."
         )
 
-        self.config = config
+        self.config = config = resolve_config(config)
+        self.state = TrainingState()
+        self.runtime: dict[str, Any] = {}
+        self.snapshots: dict[str, Mapping[str, MetricResult]] = {}
+        self.recovery = None
+        self._dispatch_in_loop = False
         self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
         self.seed = config.get("seed", 42)
         self.deterministic = config.get("deterministic", True)
@@ -240,29 +207,83 @@ class EpochTrainer(ABC):
 
         # Initialize training parameters
         trainer_config = config.get("trainer", {})
-        try:
+        if len(trainer_config) > 1:
+            raise ValueError("Configure exactly one named trainer")
+        if trainer_config:
             trainer_name, trainer_config = next(iter(trainer_config.items()))
-        except Exception:
-            trainer_name = self.__class__.__name__
-            trainer_config = {"epochs": 10, "pbar_metrics": ["loss"]}
-            self.logger.warning(
-                f"Trainer configuration missing, using default settings for {trainer_name}",
-            )
+        else:
+            trainer_name = "standard"
+            trainer_config = {"epochs": 10} if self.REQUIRES_EPOCHS else {"iterations": 10}
+            self.config["trainer"] = {trainer_name: trainer_config}
 
         self.trainer_name = trainer_name
         self.trainer_config = trainer_config
         self.logger.info(f"Using trainer: {trainer_name}")
-        self.logger.info(f"Trainer configuration: {trainer_config}")
-        if self.REQUIRES_EPOCHS:
+        self.epochs = 0
+        if self.REQUIRES_EPOCHS and not self.config.deferred:
             self.epochs = int(trainer_config["epochs"])
+        self._configure_trainer_options()
+
+        # Training state
+        self.current_epoch: int = 0
+        self.best_metric: float | None = None
+        self.epochs_no_improvement: int = 0
+        self.global_step: int = 0
+
+        self.stop_training = False  # For early stopping
+        self.selected_checkpoint_path: Path | None = None
+
+        self.logger.info(f"Initialized {self.__class__.__name__}")
+
+        self.setup_artifact_manager()
+        self.logger.info("Artifact manager is set up")
+
+        runtime = config.get("runtime", {})
+        if dist.is_initialized():
+            world_size = dist.get_world_size()
+            global_rank = dist.get_rank()
         else:
-            self.epochs = int(trainer_config.get("epochs", 0))
+            world_size = int(os.environ.get("WORLD_SIZE", 1))
+            global_rank = int(os.environ.get("RANK", 0))
+        attempt = runtime.get("attempt_id") or os.getenv("DL_CORE_ATTEMPT_ID")
+        restart = os.getenv("TORCHELASTIC_RESTART_COUNT", "0")
+        if (
+            attempt and not runtime.get("attempt_id")
+            and attempt == os.getenv("DL_CORE_AUTO_ATTEMPT_ID")
+            and restart.isdecimal() and int(restart) > 0
+        ):
+            # Elastic restarts inherit the launcher environment across worker groups.
+            attempt = f"{attempt}-restart-{restart}"
+        if attempt is None and world_size > 1:
+            # All ranks share launcher identity even before the process group exists.
+            launch = [os.getenv(key) for key in (
+                "TORCHELASTIC_RUN_ID", "TORCHELASTIC_RESTART_COUNT",
+                "MASTER_ADDR", "MASTER_PORT",
+            )]
+            attempt = hashlib.sha256(json.dumps(launch).encode()).hexdigest()[:16]
+        run_name = getattr(getattr(self, "artifact_manager", None), "run_name", trainer_name)
+        self.execution = ExecutionContext(
+            state=self.state,
+            run_id=str(run_name),
+            attempt_id=str(attempt or uuid.uuid4().hex),
+            global_rank=global_rank,
+            local_rank=int(os.environ.get("LOCAL_RANK", 0)),
+            world_size=world_size,
+        )
+
+    # =======================================================================
+    # Internal methods
+    # ======================================================================
+    def _configure_trainer_options(self) -> None:
+        """Refresh trainer settings once deferred configuration is bound."""
+        trainer_config = self.trainer_config
         self.show_progress = trainer_config.get("show_progress", False)
         self.print_freq = trainer_config.get("print_freq", 100)
         self.continue_model = trainer_config.get("continue_model")
         self.skip_baseline_eval = trainer_config.get("skip_baseline_eval", False)
-        self.test_frequency = trainer_config.get("test_frequency", 1)
-        self.validation_frequency = trainer_config.get("validation_frequency", 1)
+        default_frequency = 1 if self.REQUIRES_EPOCHS else 0
+        self.test_frequency = trainer_config.get("test_frequency", default_frequency)
+        self.validation_frequency = trainer_config.get("validation_frequency", default_frequency)
         self.log_weights = trainer_config.get(
             "log_weights",
             trainer_config.get("log-weights", False),
@@ -286,23 +307,10 @@ class EpochTrainer(ABC):
                 "test": self.pbar_metrics,
             }
 
-        # Training state
-        self.current_epoch: int = 0
-        self.best_metric: float | None = None
-        self.epochs_no_improvement: int = 0
-        self.global_step: int = 0
+        for option in ("log_frequency", "checkpoint_frequency"):
+            if option in trainer_config:
+                setattr(self, option, trainer_config[option])
 
-        self.stop_training = False  # For early stopping
-        self.selected_checkpoint_path: Path | None = None
-
-        self.logger.info(f"Initialized {self.__class__.__name__}")
-
-        self.setup_artifact_manager()
-        self.logger.info("Artifact manager is set up")
-
-    # =======================================================================
-    # Internal methods
-    # ======================================================================
     def _checkpoint_dir_cleanup(self) -> None:
         """Remove stale checkpoint temp files without deleting failure artifacts."""
 
@@ -334,7 +342,17 @@ class EpochTrainer(ABC):
             return
 
         self.logger.info(f"Resuming training from checkpoint: {self.continue_model}")
-        self.load_checkpoint(self.continue_model)
+        if Path(self.continue_model).name in {"latest.json", "manifest.json"}:
+            if self.recovery is None:
+                raise ValueError("Manifest restore requires a trainer with recovery support")
+            self.recovery.restore(Path(self.continue_model))
+        elif getattr(self, "SUPPORTS_RECOVERY", False) and hasattr(self, "state"):
+            raise ValueError(
+                "Strict recovery requires latest.json or manifest.json. "
+                "For a new history load weights with load_model_states() after model setup."
+            )
+        else:
+            self.load_checkpoint(self.continue_model)
         self.accelerator.wait_for_everyone("after loading checkpoint")
 
     def _load_auto_resume_model(self) -> None:
@@ -352,9 +370,12 @@ class EpochTrainer(ABC):
             try:
                 checkpoint_dir = getattr(self, "checkpoint_dir", None)
                 if checkpoint_dir is not None:
-                    candidate_paths.extend(
-                        find_checkpoint_candidates_local(checkpoint_dir)
-                    )
+                    latest = Path(checkpoint_dir) / "latest.json"
+                    if getattr(self, "recovery", None) is not None:
+                        if latest.exists() or latest.with_name("previous.json").exists():
+                            candidate_paths.append(str(latest))
+                    else:
+                        candidate_paths.extend(find_checkpoint_candidates_local(checkpoint_dir))
             except Exception as error:
                 discovery_error = f"{type(error).__name__}: {error}"
 
@@ -374,7 +395,10 @@ class EpochTrainer(ABC):
         load_errors: list[str] = []
         for checkpoint_path in candidate_paths:
             try:
-                self.load_checkpoint(checkpoint_path)
+                if Path(checkpoint_path).name == "latest.json":
+                    self.recovery.restore(Path(checkpoint_path))
+                else:
+                    self.load_checkpoint(checkpoint_path)
             except _CheckpointReadError as error:
                 load_errors.append(str(error))
                 continue
@@ -383,7 +407,7 @@ class EpochTrainer(ABC):
             artifact_manager = getattr(self, "artifact_manager", None)
             if self.accelerator.is_main_process() and artifact_manager is not None:
                 try:
-                    artifact_manager.save_config(config)
+                    write_config_snapshot(config, artifact_manager.run_dir, resolved=True)
                 except Exception as error:
                     self.logger.warning(
                         f"Failed to persist auto-resume checkpoint path: {error}"
@@ -407,7 +431,8 @@ class EpochTrainer(ABC):
         pending_error: BaseException | None = None
         phase = "setup"
         try:
-            self.setup()
+            with execution_scope(phase="setup"):
+                self.setup()
             self.logger.info("Setup complete, starting training")
 
             self.setup_current_epoch(0)
@@ -427,7 +452,10 @@ class EpochTrainer(ABC):
                 )
                 self.overfit_single_batch()
             else:
-                self.perform_training()
+                with execution_scope(phase="train"):
+                    self.perform_training()
+            if getattr(self, "recovery", None) is not None:
+                self.recovery.close()
             phase = "post_training"
             self.selected_checkpoint_path = self.select_checkpoint()
             self.post_training(self.selected_checkpoint_path)
@@ -463,6 +491,11 @@ class EpochTrainer(ABC):
             self._checkpoint_dir_cleanup()
 
         finally:
+            if run_status != "completed" and getattr(self, "recovery", None) is not None:
+                try:
+                    self.recovery.close(abort=True)
+                except Exception:
+                    self.logger.exception("Failed to close recovery after a training error")
             synchronize_finalization = (
                 run_status == "completed" and hasattr(self, "accelerator")
             )
@@ -539,14 +572,19 @@ class EpochTrainer(ABC):
             if isinstance(named_trainer_config, dict):
                 named_trainer_config["seed"] = self.seed
         # Dataset config - check if single dataset (has 'name' key) or multiple datasets
-        self.config["dataset"]["seed"] = self.seed
-        self.config["dataset"]["deterministic"] = self.deterministic
-        # Model configs
-        for model_name in self.config["models"]:
-            self.config["models"][model_name]["seed"] = self.seed
-
-        # Accelerator configs
-        self.config["accelerator"]["seed"] = self.seed
+        dataset = self.config.setdefault("dataset", {})
+        dataset["seed"] = self.seed
+        dataset["deterministic"] = self.deterministic
+        for model in self.config.get("models", {}).values():
+            if model is not None:
+                model.setdefault("seed", self.seed)
+        accelerator = self.config.get("accelerator")
+        if accelerator is None:
+            accelerator = self.config.get("runtime", {}).get("accelerator", {})
+        if isinstance(accelerator, str):
+            accelerator = {"type": accelerator}
+        self.config["accelerator"] = accelerator
+        accelerator.setdefault("seed", self.seed)
 
     def _setup_accelerator(self) -> None:
         # Create accelerator FIRST (before other components)
@@ -555,6 +593,8 @@ class EpochTrainer(ABC):
             # Fallback for legacy configs that have accelerator in runtime
             accelerator_config = self.config.get("runtime", {}).get("accelerator", {})
 
+        if isinstance(accelerator_config, str):
+            accelerator_config = {"type": accelerator_config}
         accelerator_config = accelerator_config.copy()
         self.accelerator = ACCELERATOR_REGISTRY.get(
             accelerator_config.get("type", "cpu"),
@@ -564,74 +604,141 @@ class EpochTrainer(ABC):
         self.accelerator.wait_for_everyone()
         self.logger.info("All ranks synchronized after accelerator setup")
 
+    def _resolve_budget(self) -> None:
+        """Bind the legacy epoch limit after loader preparation."""
+        if self.REQUIRES_EPOCHS:
+            self.epochs = int(self.trainer_config["epochs"])
+            if "steps_per_epoch" in self.runtime:
+                self.runtime["total_iterations"] = self.epochs * self.runtime["steps_per_epoch"]
+
+    def _prepare_training_plan(self) -> None:
+        """Agree on a common cycle length and resolve the remaining dependencies."""
+        loader = self.data_loader.get("train")
+        dataset = getattr(loader, "dataset", None)
+        steps = None
+        if loader is not None and not isinstance(dataset, IterableDataset):
+            try:
+                steps = len(loader)
+            except TypeError:
+                pass
+            try:
+                self.runtime["train_dataset_size"] = len(dataset)
+            except TypeError:
+                pass
+
+        batch_size = getattr(loader, "batch_size", None)
+        if batch_size is not None:
+            self.runtime["batch_size_per_device"] = batch_size
+            global_batch = batch_size * self.runtime["world_size"]
+            self.runtime["global_batch_size"] = global_batch
+
+        if getattr(self.accelerator, "use_distributed", False):
+            # Local device ordinals and evaluation lengths can legitimately differ.
+            shared = dict(self.config)
+            shared.pop("_config_path", None)
+            for section in ("accelerator", "runtime"):
+                options = dict(shared.get(section, {}))
+                for key in ("rank", "global_rank", "local_rank", "device_id", "gpu_id"):
+                    options.pop(key, None)
+                shared[section] = options
+            fingerprint = hashlib.sha256(
+                # Order is significant for model broadcasts and callback dispatch.
+                json.dumps([shared, self.runtime], default=str).encode()
+            ).hexdigest()
+            plans = [None] * self.runtime["world_size"]
+            dist.all_gather_object(plans, (fingerprint, steps))
+            if any(other != fingerprint for other, _ in plans):
+                raise ValueError("Shared training configuration differs across ranks")
+            lengths = [length for _, length in plans]
+            if 0 in lengths:
+                raise ValueError("Empty training loader on at least one rank")
+            if None not in lengths:
+                steps = max(lengths)
+            else:
+                steps = None
+        steps = self.trainer_config.get("steps_per_epoch", steps)
+        if isinstance(steps, int):
+            self.runtime["steps_per_epoch"] = steps
+
+        self.config = resolve_config(self.config, runtime=self.runtime)
+        if batch_size is not None:
+            accumulation = getattr(self.accelerator, "gradient_accumulation_steps", 1)
+            targets = {
+                options.get("gradient_accumulation_steps", accumulation)
+                for _, options in component_specs(self.config, "optimizers").values()
+            } or {accumulation}
+            if len(targets) == 1:
+                target = next(iter(targets))
+                if isinstance(target, int):
+                    self.runtime["effective_batch_size"] = global_batch * target
+            self.config = resolve_config(self.config, runtime=self.runtime)
+        self.trainer_config = self.config["trainer"][self.trainer_name]
+        for path, missing in self.config.deferred.items():
+            if path.startswith(f"trainer.{self.trainer_name}.") and path.split(".")[2] in {
+                "epochs", "iterations", "optimizer_steps", "budget"
+            }:
+                raise ValueError(f"{path} requires unavailable runtime values {missing}")
+        if hasattr(self, "state"):
+            self._resolve_budget()
+        self.config = resolve_config(self.config, runtime=self.runtime, final=True)
+        self.trainer_config = self.config["trainer"][self.trainer_name]
+        self._configure_trainer_options()
+        if self.accelerator.is_main_process() and hasattr(self, "artifact_manager"):
+            write_config_snapshot(self.config, self.artifact_manager.run_dir, resolved=True)
+
     def _setup(self) -> None:
-        """
-        Setup training components.
-        """
-        self.logger.info("Setting up training components...")
-        # Set random seeds
+        """Prepare data before constructing anything that consumes the training plan."""
         set_seeds(self.seed, self.deterministic)
         self._inject_seed_into_configs()
-
         self.setup_accelerator()
-        self.logger.info("Accelerator is set up")
-
+        self.runtime = {
+            "world_size": getattr(self.accelerator, "world_size", 1),
+            "device_type": self.accelerator.get_device().type,
+            "distributed_mode": "ddp" if getattr(self.accelerator, "use_distributed", False) else "none",
+        }
+        self.config = resolve_config(self.config, runtime=self.runtime)
+        self.trainer_config = self.config["trainer"][self.trainer_name]
         self.setup_data()
-        self.logger.info("Data loaders are set up")
+        if hasattr(self.accelerator, "prepare_loaders"):
+            self.data_loader = self.accelerator.prepare_loaders(self.data_loader)
+        self._prepare_training_plan()
 
-        self.setup_model()
-        self.logger.info("Model is set up")
-
-        self.setup_criterion()
-        self.logger.info("Criterions are set up")
-
-        self.setup_optimizer()
-        self.logger.info("Optimizers are set up")
-
-        self.setup_scheduler()
-        self.logger.info("Schedulers are set up")
-
-        self.setup_metrics()
-        self.logger.info("Metric managers are set up")
-
-        self.accelerator.wait_for_everyone("before preparing components")
-        # Prepare model, optimizers, criterions, schedulers, and dataloaders with accelerator
-        # This wraps them for the target device (CPU/single GPU/multi-GPU)
-        # Accelerator handles device placement, DDP wrapping, and distributed sampler
-
-        (
-            self.models,
-            self.optimizers,
-            self.criterions,
-            self.schedulers,
-            self.data_loader,
-        ) = self.accelerator.prepare(
-            models=self.models,
-            optimizers=self.optimizers,
-            criterions=self.criterions,
-            schedulers=self.schedulers,
-            dataloaders=self.data_loader,
-        )
-        self.logger.info("All components prepared with accelerator")
-
-        self.logger.info(
-            f"Prepared components with accelerator: "
-            f"models={list(self.models.keys())}, "
-            f"optimizers={list(self.optimizers.keys())}, "
-            f"criterions={list(self.criterions.keys())}, "
-            f"schedulers={list(self.schedulers.keys())}, "
-            f"dataloaders={list(self.data_loader.keys())}"
-        )
-
-        self.accelerator.wait_for_everyone("after preparing components")
-        self.setup_ema()
-        self.logger.info("EMA setup is complete")
-
-        self.accelerator.wait_for_everyone("after ema setup")
-        # Setup callbacks
+        self._setup_components()
         self.setup_callbacks()
-        self.logger.info("Callbacks are set up")
+        if hasattr(self, "state") and hasattr(self, "_setup_schedules"):
+            self._setup_schedules()
+        if getattr(self, "SUPPORTS_RECOVERY", False) and hasattr(self, "state"):
+            from dl_core.recovery import RecoveryManager
+
+            self.recovery = RecoveryManager(self)
         self.logger.info("Training setup completed")
+
+    def _setup_components(self) -> None:
+        """Construct and prepare the computational route shared with smoke tests."""
+        self.setup_model()
+        self.setup_criterion()
+        for component in (*self.models.values(), *self.criterions.values()):
+            if isinstance(component, nn.Module):
+                component.to(self.accelerator.get_device())
+        self.setup_optimizer()
+        self.setup_scheduler()
+        self.setup_metrics()
+        if hasattr(self.accelerator, "prepare_components"):
+            self.models, self.optimizers, self.criterions, self.schedulers = (
+                self.accelerator.prepare_components(
+                    self.models, self.optimizers, self.criterions, self.schedulers
+                )
+            )
+            self._setup_optimization()
+        else:
+            # Compatibility for project accelerators that still expose only prepare().
+            (self.models, self.optimizers, self.criterions, self.schedulers,
+             self.data_loader) = self.accelerator.prepare(
+                models=self.models, optimizers=self.optimizers,
+                criterions=self.criterions, schedulers=self.schedulers,
+                dataloaders=self.data_loader,
+            )
+        self.setup_ema()
 
     def _setup_ema(self) -> None:
         """Setup optional EMA manager and attach it to accelerator."""
@@ -714,7 +821,8 @@ class EpochTrainer(ABC):
         count = torch.tensor(
             int(available), dtype=torch.int32, device=self.accelerator.get_device()
         )
-        dist.all_reduce(count, op=dist.ReduceOp.SUM)
+        with collective_site(f"{split}/loader_availability"):
+            dist.all_reduce(count, op=dist.ReduceOp.SUM)
         if 0 < count.item() < dist.get_world_size():
             raise RuntimeError(f"{split} loader is missing on some ranks")
         return bool(count.item())
@@ -787,60 +895,22 @@ class EpochTrainer(ABC):
         self.checkpoint_dir = str(self.artifact_manager.get_checkpoints_dir())
         self.visualization_dir = str(self.artifact_manager.get_plots_dir())
 
-        # Persist the full, merged configuration into artifacts for reproducibility
-        try:
+        rank = dist.get_rank() if dist.is_initialized() else int(os.environ.get("RANK", 0))
+        if rank == 0:
             self.artifact_manager.save_config(self.config)
-        except Exception as e:
-            self.logger.warning(f"Failed to save config into artifacts: {e}")
-
-    def _setup_metrics(self) -> None:
-        """
-        Setup metric managers.
-        """
-        for manager_name in self.config["metric_managers"]:
-            self.metric_managers[manager_name] = METRIC_MANAGER_REGISTRY.get(
-                manager_name, self.config, self.accelerator, self
-            )
-        self.logger.info(
-            f"Using metric managers: {', '.join(self.metric_managers.keys())}"
-        )
 
     def _setup_callbacks(self) -> None:
-        """
-        Setup callbacks from configuration using CALLBACK_REGISTRY directly.
-
-        Expects config format:
-        {
-            "callbacks": {
-                "checkpoint": {"monitor": "eer", "mode": "min"},
-                "early_stopping": {"patience": 10},
-                ...
-            }
-        }
-        """
-        callback_instances = []
-        callbacks_config = self.config.get("callbacks", {})
-
-        if not isinstance(callbacks_config, Mapping):
-            raise TypeError("callbacks must be a mapping")
-
-        for callback_name, callback_params in callbacks_config.items():
-            if callback_params is None:
-                callback_params = {}
-            if not isinstance(callback_params, Mapping):
-                raise TypeError(f"callbacks.{callback_name} must be a mapping")
-            callback_instances.append(
-                CALLBACK_REGISTRY.get(callback_name, **callback_params)
-            )
-
-        self.callbacks = CallbackList(callback_instances)
+        """Preserve declared instance names and ordering across restarts."""
+        instances = []
+        for name, (kind, options) in component_specs(self.config, "callbacks").items():
+            scope = options.pop("scope", None)
+            frequency = options.pop("frequency", None)
+            callback = CALLBACK_REGISTRY.get(kind, **options)
+            callback.configure(callback_id=name, scope=scope, frequency=frequency)
+            instances.append(callback)
+        self._configured_callbacks = {callback.callback_id for callback in instances}
+        self.callbacks = CallbackList(instances)
         self.callbacks.set_trainer(self)
-
-        if callback_instances:
-            callback_names = [cb.__class__.__name__ for cb in callback_instances]
-            self.logger.info(f"Setup callbacks: {', '.join(callback_names)}")
-        else:
-            self.logger.debug("No callbacks configured")
 
     def _load_checkpoint(self, checkpoint_path: str) -> None:
         """
@@ -882,6 +952,13 @@ class EpochTrainer(ABC):
                     "Failed to load checkpoint: checkpoint is None"
                 )
 
+            pending = checkpoint.get("training_state", {}).get("accumulation_steps", {})
+            if any(pending.values()):
+                raise ValueError(
+                    "Legacy checkpoints lack pending gradients. Restore a committed "
+                    "manifest or call load_model_states() for a fresh history."
+                )
+
             # Load model states (allows subclasses to handle multiple models)
             self.load_model_states(checkpoint)
 
@@ -912,7 +989,9 @@ class EpochTrainer(ABC):
             self.restore_progress_state(checkpoint)
             if "callback_states" in checkpoint:
                 for i, callback in enumerate(self.callbacks.callbacks):
-                    key = f"callback_{i}_{callback.__class__.__name__}"
+                    key = getattr(callback, "callback_id", None)
+                    if key not in checkpoint["callback_states"]:
+                        key = f"callback_{i}_{callback.__class__.__name__}"
                     if key in checkpoint["callback_states"]:
                         callback.set_state(checkpoint["callback_states"][key])
                         self.logger.info(
@@ -977,7 +1056,7 @@ class EpochTrainer(ABC):
             "epoch": epoch,
             "train_metrics": self.train_metrics.get(epoch, {}),
             "test_metrics": self.test_metrics.get(epoch, {}),
-            "config": self.config,
+            "config": snapshot_config(self.config),
             "best_metric": self.best_metric,
             "epochs_no_improvement": self.epochs_no_improvement,
             "global_step": self.global_step,
@@ -993,7 +1072,10 @@ class EpochTrainer(ABC):
         for i, callback in enumerate(self.callbacks.callbacks):
             state = callback.get_state()
             if state:  # Only save non-empty states
-                callback_states[f"callback_{i}_{callback.__class__.__name__}"] = state
+                key = getattr(callback, "callback_id", None)
+                if key not in getattr(self, "_configured_callbacks", ()):
+                    key = f"callback_{i}_{callback.__class__.__name__}"
+                callback_states[key] = state
         if callback_states:
             checkpoint_dict["callback_states"] = callback_states
 
@@ -1060,118 +1142,20 @@ class EpochTrainer(ABC):
 
     def _broadcast_stop_training(self) -> None:
         if dist.is_initialized():
-            # All ranks create tensor, but broadcast uses rank 0's value (src=0)
             stop_tensor = torch.tensor(
                 self.stop_training,
                 dtype=torch.bool,
                 device=self.accelerator.get_device(),
             )
-            dist.broadcast(stop_tensor, src=0)
+            if getattr(self, "recovery", None) is not None:
+                dist.all_reduce(stop_tensor, op=dist.ReduceOp.MAX)
+            else:
+                dist.broadcast(stop_tensor, src=0)
             self.stop_training = stop_tensor.item()
 
     def _perform_training(self) -> None:
-        """
-        Main training loop.
-        """
-        self.logger.info(f"Starting training for {self.epochs} epochs")
-
-        # CRITICAL: Synchronize all ranks before starting training
-        # to ensure all processes are ready together
-        self.accelerator.wait_for_everyone("before on_train_start callbacks")
-
-        # Trigger training start callbacks with logs
-        self.callbacks.on_training_start()
-        # CRITICAL: Synchronize after callbacks because tracker setup can take
-        # different amounts of time across ranks.
-        self.accelerator.wait_for_everyone("after on_train_start callbacks")
-
-        # Run baseline evaluation only for fresh runs (not when resuming)
-        # Extract skip_baseline_eval from trainer-specific config
-        self.perform_baseline_evaluation()
-
-        # Determine start epoch (resume from checkpoint or start from 1)
-        start_epoch = self.current_epoch + 1 if self.current_epoch > 0 else 1
-
-        for epoch in range(start_epoch, self.epochs + 1):
-            self.setup_current_epoch(epoch)
-
-            self.accelerator.wait_for_everyone("before on_epoch_start")
-            self.callbacks.on_epoch_start(epoch)
-            self.accelerator.wait_for_everyone("after on_epoch_start")
-
-            # Training phase
-            self.callbacks.on_train_start(epoch, {})
-            self.accelerator.wait_for_everyone("after on_train_start")
-
-            self.logger.debug(f"Starting training for epoch {epoch}")
-            train_metrics = self.train_epoch()
-            self.set_metrics("train", train_metrics)
-            self.accelerator.wait_for_everyone(f"after training for epoch {epoch}")
-
-            self.callbacks.on_train_end(epoch, train_metrics)
-            self.accelerator.wait_for_everyone("after on_train_end")
-
-            epoch_level_logs = self.generate_epoch_logs(
-                epoch
-            )  # Generate epoch-level logs (weight norms, etc.)
-            self.set_metrics("general", epoch_level_logs)
-            self.accelerator.wait_for_everyone("after setting general metrics")
-
-            # Validation phase
-            if (
-                (epoch % self.validation_frequency == 0 or epoch == self.epochs)
-                and self._eval_loader_available("validation")
-            ):
-                self.callbacks.on_validation_start(self.current_epoch)
-                self.accelerator.wait_for_everyone("after on_validation_start")
-
-                validation_metrics = self.validation_epoch()
-                self.set_metrics("validation", validation_metrics)
-                self.accelerator.wait_for_everyone("after validation epoch")
-
-                self.callbacks.on_validation_end(self.current_epoch, validation_metrics)
-                self.accelerator.wait_for_everyone("after on_validation_end")
-
-            # Testing phase (periodic based on config)
-            if (
-                (epoch % self.test_frequency == 0 or epoch == self.epochs)
-                and self._eval_loader_available("test")
-            ):
-                self.callbacks.on_test_start(self.current_epoch)
-                self.accelerator.wait_for_everyone("after on_test_start")
-
-                test_metrics = self.test_epoch()
-                self.set_metrics("test", test_metrics)
-                self.accelerator.wait_for_everyone("after test epoch")
-
-                self.callbacks.on_test_end(self.current_epoch, test_metrics)
-                self.accelerator.wait_for_everyone("after on_test_end")
-
-            self.accelerator.wait_for_everyone("after train, validation and test epoch")
-
-            epoch_logs_dict = (
-                self.compile_epoch_logs()
-            )  # Compile epoch logs for logging and callbacks
-            self.callbacks.on_epoch_end(epoch, epoch_logs_dict)
-            self.log_metrics(epoch)
-            self.accelerator.wait_for_everyone(f"after log_metrics for epoch {epoch}")
-
-            self.save_checkpoint(epoch, filename="latest.pth")
-            self.callbacks.on_checkpoint(epoch, self.current_metrics)
-            self.accelerator.wait_for_everyone("after checkpoint save")
-
-            # Broadcast early stopping decision to all ranks
-            self.broadcast_stop_training()
-
-            # Check for early stopping after sync - all ranks have same state now
-            if self.stop_training:
-                self.logger.info(f"Training stopped early at epoch {epoch + 1}")
-                break
-
-        # CRITICAL: Synchronize before training end callbacks
-        self.accelerator.wait_for_everyone("Training complete")
-        # Trigger training end callbacks
-        self.logger.info("Training completed")
+        """The public Trainer supplies the ordinary data-cycle lifecycle."""
+        raise NotImplementedError("Use Trainer to execute an ordinary training budget")
 
     # =======================================================================
     # Overfit single batch mode
@@ -1602,7 +1586,13 @@ class EpochTrainer(ABC):
         if not isinstance(callbacks_config, dict):
             return None, None
 
-        checkpoint_config = callbacks_config.get("checkpoint")
+        checkpoint_config = next(
+            (
+                options for kind, options in component_specs(self.config, "callbacks").values()
+                if kind == "checkpoint" and options.get("enabled", True)
+            ),
+            None,
+        )
         if not isinstance(checkpoint_config, dict):
             return None, None
 
@@ -1718,6 +1708,17 @@ class EpochTrainer(ABC):
             recorded_epochs,
         )
 
+        # The selected history entry must obey monitor smoothing and count limits.
+        for callback in getattr(getattr(self, "callbacks", None), "callbacks", []):
+            if (
+                getattr(callback, "use_snapshots", False)
+                and callback.enabled
+                and hasattr(callback, "best_epoch")
+                and getattr(callback, "monitor", None) == selection_metric
+            ):
+                best_epoch, selection_value = callback.best_epoch, callback.best_value
+                break
+
         final_epoch = recorded_epochs[-1] if recorded_epochs else self.current_epoch
         final_metrics = self._compile_epoch_logs_for_epoch(final_epoch)
         best_metrics = (
@@ -1757,6 +1758,8 @@ class EpochTrainer(ABC):
         )
         if hasattr(self, "data_cycle"):
             summary["data_cycle"] = self.data_cycle
+        if getattr(self, "stop_reason", None):
+            summary["stop_reason"] = self.stop_reason
         return summary
 
     def _persist_run_analysis(
@@ -1825,48 +1828,115 @@ class EpochTrainer(ABC):
         self._persist_run_analysis(status=status, error_message=error_message)
 
     def _log_metrics(self, epoch: int) -> None:
-        """
-        Log metrics for an epoch to console.
+        """Log this reporting boundary once from the finalized metric history."""
+        if not self.accelerator.is_main_process():
+            return
+        for split, history in self.metrics_history.items():
+            if epoch not in history:
+                continue
+            self.logger.info(
+                "%s %s - %s: %s", self.PROGRESS_UNIT, epoch, split, history[epoch]
+            )
 
-        Logs metrics via metric managers for train/validation/test splits,
-        and logs general epoch-level metrics (weight norms, etc.) directly.
+    def _get_batch_size(self, batch_data: dict[str, Any]) -> int:
+        return self.get_batch_size(batch_data)
 
-        Args:
-            epoch: Epoch number
-        """
-        # Console logging via metric managers
-        for split in ["train", "validation", "test"]:
-            for manager in self.metric_managers.values():
-                manager.print_logs(split)
+    def get_batch_size(self, batch_data: dict[str, Any]) -> int:
+        """Return the logical sample count, independent of views and tensor layout."""
+        wrapper = getattr(self, "dataset_wrapper", None)
+        if hasattr(wrapper, "get_batch_size"):
+            return wrapper.get_batch_size(batch_data)
+        return BaseWrapper.get_batch_size(wrapper, batch_data)
 
-        # Log general-level metrics to console
-        progress_label = self.PROGRESS_UNIT.capitalize()
-        self.logger.info(f"{progress_label} {epoch} - General Stats:")
-        for key, value in self.metrics_history["general"].get(epoch, {}).items():
-            if isinstance(value, (float, int)):
-                self.logger.info(f"  {key}: {float(value):.6e}")
-            else:
-                self.logger.info(f"  {key}: {value}")
+    def _dispatch_metrics(
+        self, split: str, batch_data: dict[str, Any], outputs: dict[str, Any]
+    ) -> None:
+        """Route named outputs or legacy probabilities once per manager."""
+        probabilities = outputs.get("probabilities", outputs.get("probabilities_tensor"))
+        for name, manager in self.metric_managers.items():
+            predictions = outputs if hasattr(manager, "finalize") else probabilities
+            if predictions is None:
+                continue
+            with execution_scope(
+                component_type="metric_manager", component_name=name, phase=split
+            ), torch.no_grad():
+                observe_inputs({"outputs": predictions, "batch": batch_data})
+                manager.update(split, predictions, batch_data)
 
-    def _get_batch_size(self, batch_data: dict) -> int:
-        """
-        Get batch size from batch data, handling multi-crop cases.
+    def _step(
+        self, split: str, batch_data: dict[str, Any], batch_idx: int = 0
+    ) -> dict[str, float]:
+        """Run a prepared batch. Keep predictions available only through dispatch."""
+        size = self._logical_batch_size
+        if type(size) is not int or size <= 0:
+            raise ValueError("Logical batch size must be a positive integer")
+        train = split == "train"
+        with execution_scope(
+            current_context() or self.execution, phase=split, batch_size=size,
+            component_type="trainer", component_name=f"{split}_step",
+        ):
+            wrapper = getattr(self, "dataset_wrapper", None)
+            if hasattr(wrapper, "validate_batch") and not (
+                train and getattr(self, "_batch_validated", False)
+            ):
+                wrapper.validate_batch(batch_data, size)
+            self._loss_weights: dict[str, float] = {}
+            self._dispatch_in_loop = True
+            try:
+                with trace_step(batch_data):
+                    if train:
+                        self._optimization_weight = size
+                        if (
+                            type(self).train_step is ComponentDefaults.train_step
+                            or not getattr(self.accelerator, "mixed_precision", None)
+                        ):
+                            outputs = self.train_step(batch_data, batch_idx)
+                        else:
+                            # Custom steps may mutate parameters between forwards.
+                            cache = torch.is_autocast_cache_enabled()
+                            try:
+                                with self.accelerator.autocast_context():
+                                    torch.set_autocast_cache_enabled(False)
+                                    outputs = self.train_step(batch_data, batch_idx)
+                            finally:
+                                torch.set_autocast_cache_enabled(cache)
+                    else:
+                        with torch.no_grad(), self.accelerator.autocast_context():
+                            outputs = getattr(self, f"{split}_step")(batch_data)
+                    if not isinstance(outputs, dict):
+                        raise TypeError(f"{split}_step must return a dictionary")
+                    self._dispatch_metrics(split, batch_data, outputs)
+            finally:
+                self._dispatch_in_loop = False
+                self._optimization_weight = 1
+            metrics = self.compute_probability_diagnostics(dict(outputs), batch_data)
+            return {
+                name: float(value.detach() if torch.is_tensor(value) else value)
+                for name, value in metrics.items()
+                if isinstance(value, (float, int, np.number))
+                or (torch.is_tensor(value) and value.ndim == 0)
+            }
 
-        Args:
-            batch_data: Batch dictionary with 'image' key
+    def _update_step_meters(
+        self, meters: MeterTracker, metrics: dict[str, float], size: int
+    ) -> None:
+        """Use an objective's declared denominator independently of sample count."""
+        if not self._loss_weights and not any(
+            hasattr(meter, "samples") for meter in meters.meters.values()
+        ):
+            meters.update(metrics, size)
+            return
+        for key, value in metrics.items():
+            weight = self._loss_weights.get(key, size)
+            if weight > 0:
+                meter = meters.meters.get(key)
+                seen = getattr(meter, "samples", getattr(meter, "count", 0))
+                meters.update({key: value}, weight)
+                meters.meters[key].samples = seen + size
 
-        Returns:
-            Batch size
-        """
-        data_key = None
-        for key in ["image", "images", "data"]:
-            if key in batch_data:
-                data_key = key
-                break
-        if isinstance(batch_data[data_key], list):
-            return len(batch_data[data_key])
-        else:
-            return batch_data[data_key].size(0)
+    def _train_batch(self, batch_data: dict[str, Any], batch_idx: int) -> dict[str, float]:
+        """Execute a prepared training batch within its logical sample scope."""
+        return self._step("train", batch_data, batch_idx)
 
     def compute_probability_diagnostics(
         self,
@@ -2091,8 +2161,9 @@ class EpochTrainer(ABC):
             disable=not show_progress,
         )
 
-        for optimizer in self.optimizers.values():
-            optimizer.zero_grad()
+        for name, optimizer in self.optimizers.items():
+            if not self.state.accumulation_steps.get(name):
+                optimizer.zero_grad()
 
         processed_batches = 0
         for batch_idx, batch_data, is_final in pbar:
@@ -2110,17 +2181,14 @@ class EpochTrainer(ABC):
             # Perform training step
             self.accelerator.finalize_accumulation = self._finalize_accumulation
             try:
-                step_metrics = self.train_step(batch_data, batch_idx)
+                self._logical_batch_size = self._get_batch_size(batch_data)
+                step_metrics = self._train_batch(batch_data, batch_idx)
             finally:
                 self.accelerator.finalize_accumulation = False
-            step_metrics = self.compute_probability_diagnostics(
-                step_metrics, batch_data
-            )
             step_metrics["batch_time"] = time.time() - start
             self.callbacks.on_batch_end(batch_idx, split_text, batch_data)
-
-            batch_size = self._get_batch_size(batch_data)
-            meters.update(step_metrics, batch_size)
+            batch_size = self._logical_batch_size
+            self._update_step_meters(meters, step_metrics, batch_size)
             pbar.set_postfix(meters.get_postfix(self.pbar_metrics[split_text]))
 
             # Logging (reduced frequency since we have progress bar)
@@ -2132,18 +2200,17 @@ class EpochTrainer(ABC):
                 self.logger.info(text)
 
             self.global_step += 1
+            self.state.iteration = self.global_step
+            self.state.samples_seen += batch_size
             processed_batches += 1
-
-            # # DIAGNOSTIC: Early exit after 100 batches
-            # if batch_idx >= 99:
-            #     self.logger.info("[DIAGNOSTIC] Early exit after 100 training batches")
-            #     break
+            self.state.cycle_cursor = processed_batches
 
         if processed_batches == 0:
             raise RuntimeError("No shared training batches were available this epoch")
 
-        for optimizer in self.optimizers.values():
-            optimizer.zero_grad()
+        self.finalize_optimization(self.trainer_config.get("final_accumulation", "flush"))
+        self.state.epoch += 1
+        self.state.cycle_cursor = 0
         self._finalize_accumulation = False
         # CRITICAL: Synchronize all processes after training epoch
         self.accelerator.wait_for_everyone(f"after {split_text} epoch completion")
@@ -2171,7 +2238,8 @@ class EpochTrainer(ABC):
 
         local_error: Exception | None = None
         try:
-            yield
+            with execution_scope(stage_name=f"{split}.local"):
+                yield
         except Exception as error:
             local_error = error
 
@@ -2181,7 +2249,8 @@ class EpochTrainer(ABC):
                 dtype=torch.int32,
                 device=self.accelerator.get_device(),
             )
-            dist.all_reduce(failed, op=dist.ReduceOp.MAX)
+            with collective_site(f"{split}/evaluation_errors"):
+                dist.all_reduce(failed, op=dist.ReduceOp.MAX)
             if failed.item() and local_error is None:
                 raise RuntimeError(f"{split} evaluation failed on another rank")
         if local_error is not None:
@@ -2195,242 +2264,210 @@ class EpochTrainer(ABC):
         local_state = (
             local_samples,
             {
-                name: (meter.sum, meter.count)
+                name: (meter.sum, meter.count, getattr(meter, "samples", meter.count))
                 for name, meter in meters.meters.items()
             },
         )
         gathered_states = [local_state]
         if self.accelerator.use_distributed:
             gathered_states = [None] * dist.get_world_size()
-            dist.all_gather_object(gathered_states, local_state)
+            with collective_site(f"{split}/step_meters"):
+                dist.all_gather_object(gathered_states, local_state)
 
         sample_counts = [state[0] for state in gathered_states]
         if sum(sample_counts) == 0:
             raise RuntimeError(f"No valid {split} samples were evaluated")
         if len(set(sample_counts)) > 1 and any(
-            manager.mode == "average" for manager in self.metric_managers.values()
+            getattr(manager, "mode", None) == "average" for manager in self.metric_managers.values()
         ):
             raise RuntimeError(
                 f"Uneven {split} streams require metric manager mode='gather'"
             )
 
-        totals: dict[str, tuple[float, int]] = {}
+        totals: dict[str, tuple[float, float]] = {}
+        self._eval_counts = {}
         for _, rank_meters in gathered_states:
-            for name, (value_sum, count) in rank_meters.items():
+            for name, (value_sum, count, samples) in rank_meters.items():
                 previous_sum, previous_count = totals.get(name, (0.0, 0))
                 totals[name] = (previous_sum + value_sum, previous_count + count)
+                self._eval_counts[name] = self._eval_counts.get(name, 0) + samples
+        self._eval_sample_count = sum(sample_counts)
         return {
             name: value_sum / count
             for name, (value_sum, count) in totals.items()
             if count
         }
 
-    def _test_epoch(self) -> dict[str, float]:
-        """
-        Test loop for one epoch.
-
-        Returns:
-            Dictionary of validation metrics for this epoch
-        """
-        # Note: Metric managers are optional for self-supervised learning
-        # Only warn if none are configured, don't fail
-        if not self.metric_managers:
-            self.logger.warning(
-                "No metric managers configured - metrics will not be tracked"
-            )
-
+    def _evaluation_epoch(self, split: str) -> dict[str, float]:
+        """Consume the local shard without per-batch communication, then finalize."""
         self.set_models_mode("eval")
-        split_text = "test"
-
-        if self.test_loader is None:
-            self.logger.warning(
-                f"No {split_text} data loader available - skipping {split_text} epoch"
-            )
-            return {}
-
-        # Metrics tracking
         meters = MeterTracker()
         local_samples = 0
+        show_progress = self.show_progress and self.accelerator.is_main_process()
+        with self._synchronize_eval_errors(split), torch.no_grad():
+            for manager in self.metric_managers.values():
+                manager.reset_metrics(split)
+            loader = iter(self.data_loader[split])
+            exhausted = object()
+            with tqdm(desc=split, leave=False, disable=not show_progress) as pbar:
+                batch_idx = 0
+                while True:
+                    with execution_scope(component_type="data_wait", component_name=split):
+                        batch = next(loader, exhausted)
+                    if batch is exhausted:
+                        break
+                    if batch is None or (isinstance(batch, dict) and not batch):
+                        continue
+                    batch = self.accelerator.to_device(self.preprocess_batch(batch, split))
+                    self._logical_batch_size = self._get_batch_size(batch)
+                    self.callbacks.on_batch_start(batch_idx, split, batch)
+                    start = time.monotonic()
+                    values = self._step(split, batch, batch_idx)
+                    values["batch_time"] = time.monotonic() - start
+                    self.callbacks.on_batch_end(batch_idx, split, batch)
+                    self._update_step_meters(meters, values, self._logical_batch_size)
+                    local_samples += self._logical_batch_size
+                    if show_progress:
+                        pbar.update()
+                        pbar.set_postfix(meters.get_postfix(self.pbar_metrics.get(split, [])))
+                    batch_idx += 1
 
-        # Reset metrics for new epoch
-        for manager in self.metric_managers.values():
-            manager.reset_metrics(split_text)
+        values = self._collect_eval_meters(meters, local_samples, split)
+        evaluation_id = self.state.evaluation_id + 1
+        results = {}
+        for name, manager in self.metric_managers.items():
+            with execution_scope(component_type="metric_manager", component_name=name):
+                with self._synchronize_eval_errors(split):
+                    if hasattr(manager, "finalize"):
+                        metrics = manager.finalize(split, evaluation_id)
+                    else:
+                        metrics = manager.compute(split)
+                    for key, value in metrics.items():
+                        if key in results:
+                            raise ValueError(f"Duplicate {split} metric key {key!r} from {name}")
+                        results[key] = MetricResult.wrap(
+                            value, evaluation_id=evaluation_id, count=self._eval_sample_count
+                        )
+                    if hasattr(manager, "compute_epoch_diagnostics"):
+                        values.update(manager.compute_epoch_diagnostics(split))
+                    if hasattr(manager, "generate_plots"):
+                        manager.generate_plots(self.current_epoch, split)
+        if self.accelerator.use_distributed and any(
+            not hasattr(manager, "finalize") for manager in self.metric_managers.values()
+        ):
+            # Legacy gather managers compute only on rank zero. Decisions must agree.
+            shared = [results, values]
+            dist.broadcast_object_list(shared, src=0)
+            results, values = shared
+        self._eval_results = results
+        for key, result in results.items():
+            if result.status == MetricStatus.VALID:
+                values[key] = result.value
+            else:
+                values.pop(key, None)
+        return values
 
-        with self._synchronize_eval_errors(split_text), torch.no_grad():
-            # Create progress bar for testing (only on rank 0)
-            show_progress = self.show_progress and self.accelerator.is_main_process()
-            pbar = tqdm(
-                self.data_loader[split_text],
-                desc=f"Epoch {self.current_epoch} [{split_text.capitalize()}]",
-                leave=False,
-                disable=not show_progress,
-            )
+    def _evaluate(self, split: str) -> Mapping[str, MetricResult] | None:
+        """Publish one snapshot and evaluate monitors while selected weights are live."""
+        if split not in {"validation", "test"}:
+            raise ValueError(f"Unsupported evaluation split {split!r}")
+        if not self._eval_loader_available(split):
+            return None
 
-            for batch_idx, batch_data in enumerate(pbar):
-                # Move batch to device
-                batch_data = self.preprocess_batch(batch_data, split_text)
-                batch_data = self.accelerator.to_device(batch_data)
-                self.callbacks.on_batch_start(batch_idx, split_text, batch_data)
-                # Perform test step
-                start = time.time()
-                step_metrics = self.test_step(batch_data)
-                step_metrics = self.compute_probability_diagnostics(
-                    step_metrics, batch_data
-                )
-                step_metrics["batch_time"] = time.time() - start
-                self.callbacks.on_batch_end(batch_idx, split_text, batch_data)
-                batch_size = self._get_batch_size(batch_data)
-                meters.update(step_metrics, batch_size)
-                local_samples += batch_size
-                pbar.set_postfix(meters.get_postfix(self.pbar_metrics[split_text]))
+        index = self.current_epoch
+        from dl_core.recovery.state import capture_rng, restore_rng
 
-                # # DIAGNOSTIC: Early exit after 100 batches
-                # if batch_idx >= 99:
-                #     self.logger.info("[DIAGNOSTIC] Early exit after 100 test batches")
-                #     break
-
-        # Log before barrier on ALL ranks (using print to bypass logger filtering)
-        self.accelerator.wait_for_everyone(f"after {split_text} loop completion")
-
-        # Compute epoch metrics using all metric managers
-        epoch_metrics = self._collect_eval_meters(meters, local_samples, split_text)
-        for manager_name, manager in self.metric_managers.items():
-            manager_metrics = manager.compute(split_text)
-            self.accelerator.wait_for_everyone(
-                f"after computing {split_text} metrics for {manager_name}"
-            )
-            epoch_metrics.update(manager_metrics)
-            epoch_metrics.update(manager.compute_epoch_diagnostics(split_text))
-            # Generate plots
-            manager.generate_plots(self.current_epoch, split_text)
-            self.accelerator.wait_for_everyone(
-                f"after generating {split_text} plots for {manager_name}"
-            )
-
-        return epoch_metrics
-
-    def _validation_epoch(self) -> dict[str, float]:
-        """
-        Validation loop for one epoch.
-
-        Returns:
-            Dictionary of validation metrics for this epoch
-        """
-        # Note: Metric managers are optional for self-supervised learning
-        # Only warn if none are configured, don't fail
-        if not self.metric_managers:
-            self.logger.warning(
-                "No metric managers configured - metrics will not be tracked"
-            )
-
-        self.set_models_mode("eval")
-        split_text = "validation"
-
-        if self.validation_loader is None:
-            self.logger.warning(
-                f"No {split_text} data loader available - skipping {split_text} epoch"
-            )
-            return {}
-
-        # Metrics tracking
-        meters = MeterTracker()
-        local_samples = 0
-
-        # Reset metrics for new epoch
-        for manager in self.metric_managers.values():
-            manager.reset_metrics(split_text)
-
-        with self._synchronize_eval_errors(split_text), torch.no_grad():
-            # Create progress bar for testing (only on rank 0)
-            show_progress = self.show_progress and self.accelerator.is_main_process()
-            pbar = tqdm(
-                self.data_loader[split_text],
-                desc=f"Epoch {self.current_epoch} [{split_text.capitalize()}]",
-                leave=False,
-                disable=not show_progress,
-            )
-
-            for batch_idx, batch_data in enumerate(pbar):
-                # Move batch to device
-                batch_data = self.preprocess_batch(batch_data, split_text)
-                batch_data = self.accelerator.to_device(batch_data)
-                assert isinstance(batch_data, dict), (
-                    "preprocess_batch must return a dict"
-                )
-                self.callbacks.on_batch_start(batch_idx, split_text, batch_data)
-                # Perform test step
-                start = time.time()
-                step_metrics = self.validation_step(batch_data)
-                step_metrics = self.compute_probability_diagnostics(
-                    step_metrics, batch_data
-                )
-                step_metrics["batch_time"] = time.time() - start
-                self.callbacks.on_batch_end(batch_idx, split_text, batch_data)
-                batch_size = self._get_batch_size(batch_data)
-                meters.update(step_metrics, batch_size)
-                local_samples += batch_size
-                pbar.set_postfix(meters.get_postfix(self.pbar_metrics[split_text]))
-
-                # DIAGNOSTIC: Early exit after 100 batches
-                # if batch_idx >= 99:
-                #     self.logger.info(
-                #         f"[DIAGNOSTIC] Early exit after 100 {split_text} batches"
-                #     )
-                #     break
-
-        # Log before barrier on ALL ranks (using print to bypass logger filtering)
-        self.accelerator.wait_for_everyone(f"after {split_text} loop completion")
-
-        # Compute epoch metrics using all metric managers
-        epoch_metrics = self._collect_eval_meters(meters, local_samples, split_text)
-        for manager_name, manager in self.metric_managers.items():
-            manager_metrics = manager.compute(split_text)
-            self.accelerator.wait_for_everyone(
-                f"after computing {split_text} metrics for {manager_name}"
-            )
-            epoch_metrics.update(manager_metrics)
-            epoch_metrics.update(manager.compute_epoch_diagnostics(split_text))
-            # Generate plots
-            manager.generate_plots(self.current_epoch, split_text)
-            self.accelerator.wait_for_everyone(
-                f"after generating {split_text} plots for {manager_name}"
-            )
-
-        return epoch_metrics
+        rng = capture_rng(self)
+        modes = {
+            module: module.training
+            for root in (*self.models.values(), *self.criterions.values())
+            if isinstance(root, nn.Module)
+            for module in root.modules()
+        }
+        # Evaluation broadcasts buffers once. A pending no_sync window may need
+        # each rank's previous buffers for the very next training forward.
+        local_buffers = [
+            (buffer, buffer.detach().clone())
+            for model in self.models.values()
+            if isinstance(model, torch.nn.parallel.DistributedDataParallel)
+            for buffer in model.module.buffers()
+        ]
+        self._eval_sample_count = None
+        self._eval_counts = {}
+        self._eval_results = {}
+        with execution_scope(current_context() or self.execution, phase=split):
+            try:
+                getattr(self.callbacks, f"on_{split}_start")(index)
+                for criterion in self.criterions.values():
+                    if isinstance(criterion, nn.Module):
+                        criterion.eval()
+                with self._get_eval_param_context():
+                    self._evaluating = True
+                    values = getattr(self, f"{split}_epoch")()
+                    evaluation_id = self.state.evaluation_id + 1
+                    results = {
+                        f"{split}/{key}": MetricResult.wrap(
+                            value, evaluation_id=evaluation_id,
+                            count=self._eval_counts.get(key, self._eval_sample_count),
+                        )
+                        for key, value in {**values, **self._eval_results}.items()
+                    }
+                    for key, result in results.items():
+                        if result.status == MetricStatus.ERROR:
+                            raise RuntimeError(f"Metric {key} failed: {result.reason}")
+                    self.state.evaluation_id = evaluation_id
+                    if split == "validation":
+                        self.state.validation_count += 1
+                    else:
+                        self.state.test_count += 1
+                    snapshot = self.snapshots[split] = MappingProxyType(results)
+                    values = {
+                        key.removeprefix(f"{split}/"): result.value
+                        for key, result in results.items()
+                        if result.status == MetricStatus.VALID
+                    }
+                    self.metrics_history[split].pop(index, None)
+                    self.set_metrics(split, values)
+                    if split == "validation":
+                        self.step_schedulers("validation", results=snapshot)
+                    if hasattr(self.callbacks, "on_snapshot"):
+                        self.callbacks.on_snapshot(split, index, evaluation_id, snapshot)
+                    getattr(self.callbacks, f"on_{split}_end")(index, values)
+                    return snapshot
+            finally:
+                self._evaluating = False
+                with torch.no_grad():
+                    for buffer, saved in local_buffers:
+                        buffer.copy_(saved)
+                for module, training in modes.items():
+                    module.training = training
+                restore_rng(self, rng)
 
     # =======================================================================
     # Methods that can be overridden by subclasses
     # ======================================================================
     def run(self) -> None:
-        """
-        Main training loop entry point.
-        Calls the internal _run method.
-        Steps:
-        1. Setup training components
-        2. Execute training loop
-        3. Handle exceptions and cleanup
-        4. Upload artifacts
-        """
-        self._run()
+        """Run one attempt, restoring the caller's execution context on exit."""
+        diagnostics = self.config.get("diagnostics", True)
+        if not isinstance(diagnostics, (bool, Mapping)):
+            raise TypeError("diagnostics must be a boolean or mapping")
+        options = dict(diagnostics) if isinstance(diagnostics, Mapping) else {}
+        enabled = diagnostics is not False and options.pop("enabled", True)
+        if enabled and hasattr(self, "artifact_manager"):
+            from dl_core.diagnostics.session import Session
+
+            scope = Session(self.execution, self.artifact_manager.run_dir, **options)
+        else:
+            scope = execution_scope(self.execution)
+        original = self.execution
+        with scope as self.execution:
+            try:
+                self._run()
+            finally:
+                self.execution = original
 
     def setup(self) -> None:
-        """
-        Setup training components.
-        Calls the internal _setup method.
-        Steps:
-        1. Set random seeds
-        2. Initialize artifact manager
-        3. Create accelerator
-        4. Setup data loaders
-        5. Setup model
-        6. Setup criterions
-        7. Setup optimizers
-        8. Setup schedulers
-        9. Setup metric managers
-        10. Prepare components with accelerator
-        11. Setup callbacks
-        12. Load checkpoint if resuming
-        """
+        """Prepare the accelerator, loaders, runtime configuration and components."""
         self._setup()
 
     def setup_accelerator(self) -> None:
@@ -2452,12 +2489,6 @@ class EpochTrainer(ABC):
         Setup data loaders.
         """
         self._setup_data()
-
-    def setup_metrics(self) -> None:
-        """
-        Setup metrics manager.
-        """
-        self._setup_metrics()
 
     def setup_ema(self) -> None:
         """Setup optional EMA manager."""
@@ -2617,10 +2648,12 @@ class EpochTrainer(ABC):
         Returns:
             Dictionary of test metrics for this epoch
         """
+        if getattr(self, "_evaluating", False):
+            return self._evaluation_epoch("test")
         if not self._eval_loader_available("test"):
             return {}
         with self._get_eval_param_context():
-            return self._test_epoch()
+            return self._evaluation_epoch("test")
 
     def validation_epoch(self) -> dict[str, float]:
         """
@@ -2629,131 +2662,12 @@ class EpochTrainer(ABC):
         Returns:
             Dictionary of validation metrics for this epoch
         """
+        if getattr(self, "_evaluating", False):
+            return self._evaluation_epoch("validation")
         if not self._eval_loader_available("validation"):
             return {}
         with self._get_eval_param_context():
-            return self._validation_epoch()
-
-    # =======================================================================
-    # Abstract setup methods to be implemented by subclasses
-    # =======================================================================
-    @abstractmethod
-    def setup_model(self) -> None:
-        """
-        Setup model in the models dict. Device placement is handled by accelerator.prepare() in setup().
-
-        Example:
-            self.models['main'] = MODEL_REGISTRY.get(model_name, self.config)
-            self.logger.info(f"Initialized model: {self.config['model']}")
-        """
-        raise self.model_not_initialised_error
-
-    @abstractmethod
-    def setup_criterion(self) -> None:
-        """
-        Setup loss criterion(s). Device placement is handled by accelerator in train/test loops.
-
-        Example:
-            for criterion_config in self.config["loss"]:
-                criterion_name = criterion_config["name"]
-                criterion = CRITERION_REGISTRY.get(criterion_name, self.config)
-                self.criterions[criterion_name] = criterion
-            self.logger.info(f"Initialized {', '.join(self.criterions.keys())} criterion")
-        """
-        raise self.criterion_not_initialised_error
-
-    @abstractmethod
-    def setup_optimizer(self) -> None:
-        """
-        Setup optimizer(s) for training. Must be implemented by subclasses.
-
-        Optimizers should be stored in self.optimizers dict with descriptive keys.
-        Multiple optimizers are supported for complex training scenarios (e.g.,
-        separate optimizers for different model components).
-
-        The trainer will automatically handle:
-        - Optimizer state saving/loading in checkpoints
-        - Gradient accumulation via accelerator.optimizer_step()
-
-        Example:
-            def setup_optimizer(self):
-                self.optimizers['main'] = torch.optim.Adam(
-                    self.models['backbone'].parameters(),
-                    lr=self.config['optimizer']['lr']
-                )
-
-        For multi-optimizer setups:
-            def setup_optimizer(self):
-                self.optimizers['backbone'] = torch.optim.SGD(...)
-                self.optimizers['head'] = torch.optim.Adam(...)
-        """
-        raise self.optimizer_not_initialised_error
-
-    @abstractmethod
-    def setup_scheduler(self) -> None:
-        """
-        Setup learning rate scheduler(s). Must be implemented by subclasses.
-
-        Schedulers should be stored in self.schedulers dict with keys matching
-        the corresponding optimizer keys in self.optimizers.
-
-        The trainer will automatically handle:
-        - Scheduler state saving/loading in checkpoints
-        - Scheduler stepping (via callbacks or manual calls)
-
-        Example:
-            def setup_scheduler(self):
-                self.schedulers['main'] = torch.optim.lr_scheduler.StepLR(
-                    self.optimizers['main'],
-                    step_size=30,
-                    gamma=0.1
-                )
-
-        Note: If no scheduler is needed, leave self.schedulers empty.
-        """
-        raise NotImplementedError("Subclasses must implement setup_scheduler")
-
-    @abstractmethod
-    def train_step(
-        self, batch_data: dict[str, torch.Tensor], batch_idx: int
-    ) -> dict[str, float]:
-        """
-        Single training step. Must be implemented by subclasses.
-
-        Args:
-            batch_data: Batch of training data
-            batch_idx: Index of the current batch
-
-        Returns:
-            Dictionary of step metrics
-        """
-        raise NotImplementedError("Subclasses must implement train_step")
-
-    @abstractmethod
-    def test_step(self, batch_data: dict[str, torch.Tensor]) -> dict[str, float]:
-        """
-        Single test step. Must be implemented by subclasses.
-
-        Args:
-            batch_data: Batch of test data
-
-        Returns:
-            Dictionary of step metrics
-        """
-        raise NotImplementedError("Subclasses must implement test_step")
-
-    @abstractmethod
-    def validation_step(self, batch_data: dict[str, torch.Tensor]) -> dict[str, float]:
-        """
-        Single validation step. Must be implemented by subclasses.
-
-        Args:
-            batch_data: Batch of validation data
-
-        Returns:
-            Dictionary of step metrics
-        """
-        raise NotImplementedError("Subclasses must implement validation_step")
+            return self._evaluation_epoch("validation")
 
     def overfit_step(
         self,
@@ -2904,6 +2818,37 @@ class EpochTrainer(ABC):
             filename: Optional checkpoint filename override
         """
         self._save_checkpoint(epoch, filename=filename)
+
+    def save_selected_weights(self, index: int, callback_id: str) -> None:
+        """Persist the exact evaluated parameters without flushing pending gradients."""
+        if not self.accelerator.is_main_process():
+            return
+        selected = [
+            name for name, (kind, options) in component_specs(self.config, "callbacks").items()
+            if kind == "checkpoint" and options.get("enabled", True)
+        ]
+        filename = "best.pth"
+        if selected and callback_id != selected[0]:
+            if Path(callback_id).name != callback_id or "\\" in callback_id:
+                raise ValueError("Checkpoint callback IDs must be safe filenames")
+            filename = f"best_{callback_id}.pth"
+        evaluation_id = self.state.evaluation_id
+        for callback in self.callbacks.callbacks:
+            if callback.callback_id == callback_id:
+                if getattr(getattr(callback, "metric_monitor", None), "split", None) == "train":
+                    evaluation_id = f"train:{index}"
+                break
+        payload = {
+            self.PROGRESS_UNIT: index,
+            "evaluation_id": evaluation_id,
+            "callback_id": callback_id,
+            "config": snapshot_config(self.config),
+            "models_state_dict": {
+                name: self.accelerator.unwrap_model(model).state_dict()
+                for name, model in self.models.items()
+            },
+        }
+        atomic_torch_save(payload, self.artifact_manager.get_final_checkpoint_path(filename))
 
     def select_checkpoint(self) -> Path | None:
         """
@@ -3244,3 +3189,12 @@ class EpochTrainer(ABC):
             split: self.metrics_history[split].get(epoch, {})
             for split in ["train", "validation", "test"]
         }
+
+
+def __getattr__(name: str) -> type[BaseTrainer]:
+    """Resolve legacy imports without introducing a second lifecycle."""
+    if name == "EpochTrainer":
+        from .iteration_trainer import Trainer
+
+        return Trainer
+    raise AttributeError(name)

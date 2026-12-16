@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from dl_core.utils.config import resolve_value
 from dl_core.utils.config_names import resolve_config_experiment_name
 
 
@@ -143,7 +144,10 @@ def extract_tracking_config(sweep_config: dict, run_config: dict) -> dict:
                 template_vars[key] = value
 
             # Try to format with available variables
-            description = template_str.format(**template_vars)
+            if "${" in template_str:
+                description = str(resolve_value(run_config, template_str))
+            else:
+                description = template_str.format(**template_vars)
         except (KeyError, ValueError):
             # Fall back to original description
             pass

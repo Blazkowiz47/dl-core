@@ -446,7 +446,9 @@ def test_single_local_run_does_not_keep_a_stale_sweep_directory(
     result = executor.execute_run(0, config_path)
 
     assert result["artifact_dir"] == str((output_dir / "runs" / "demo-run").resolve())
-    assert "sweep_file" not in yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert "sweep_file" in yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    launch = Path(result["artifact_dir"]) / "launch_config.yaml"
+    assert "sweep_file" not in yaml.safe_load(launch.read_text(encoding="utf-8"))
 
 
 def test_dl_run_does_not_pass_a_synthetic_sweep_file(

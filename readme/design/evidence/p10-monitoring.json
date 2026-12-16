@@ -1,0 +1,237 @@
+{
+  "id": "861c6bd258d24b61902e5fe1e9b972ca",
+  "command": "UV_OFFLINE=1 uv run --no-sync python scripts/benchmark_monitoring.py",
+  "head": "40a842940cea2fdb91b153b4374e94ca2af9799c",
+  "source_sha256": {
+    "scripts/benchmark_monitoring.py": "101a8dcc4a5b4ec6809f21c6ed939d83f620bd809f3f6427a7ac9236ae05ae01",
+    "src/dl_core/execution/monitoring.py": "cf45fbc3f3907abf6a97aa38c3e0703af0e2ea5f41f690bf6c224ff2b98e9b3c",
+    "src/dl_core/core/base_callback.py": "099e594ec39d6dc09b8d7cbd66a92cc76a0692c7f3d6d3f284b7aa4310e71ff2",
+    "src/dl_core/callbacks/local_metric_tracker.py": "1ae1886284f62c3786e380da185148e72156e94b2acac7afda3640530cda0a86",
+    "src/dl_core/callbacks/early_stopping.py": "e438783c0b3c4d9b9cf6cd90865e62207f302513f5f6326651c68a35fc225764",
+    "src/dl_core/callbacks/checkpoint.py": "510c3365bdc29c91249536da5ab626cc46b0ade74357ac2f051a1b26c2f69d2d",
+    "src/dl_core/utils/artifact_manager.py": "fb34f37a3360ec7546f7053aec7910c7dd5ad1cbdd4a9ec7222b2c0f8a2424c8"
+  },
+  "python": "3.11.13",
+  "torch": "2.14.0+cpu",
+  "platform": "Linux-6.8.0-147-generic-x86_64-with-glibc2.39",
+  "cpu": "Intel(R) Xeon(R) Gold 6438Y+",
+  "workers": 0,
+  "threads": 1,
+  "device": "single CPU process, float32 weight, float64 metrics",
+  "storage": "local temporary directory",
+  "free_bytes": 89163079680,
+  "workload": "Fixed sequence, no randomness. Six snapshots, one duplicate and one log-only event.",
+  "unique_snapshots": 6,
+  "delivered_snapshots": 7,
+  "configuration": {
+    "selection": "max accuracy",
+    "early_stopping": "max accuracy, patience 2, min_delta 0.1, invalid_limit 3",
+    "scheduler": "ReduceLROnPlateau min loss, patience 0, factor 0.5, initial LR 0.1"
+  },
+  "input": {
+    "a": {
+      "loss": "0.9"
+    },
+    "b": {
+      "accuracy": "0.7",
+      "loss": "0.8"
+    },
+    "c": {
+      "accuracy": "0.75",
+      "loss": "0.8"
+    },
+    "d": {
+      "accuracy": "nan",
+      "loss": "None"
+    },
+    "e": {
+      "loss": "0.75"
+    },
+    "f": {
+      "accuracy": "0.75",
+      "loss": "0.75"
+    }
+  },
+  "method": "One warmup pair, then five alternating pairs. Wall time includes callback restore after c in reversed order. Baseline disables tracking. Weight selection uses an in-memory double. Writes count physical JSONL records. CPU time isolates json.dumps on reread rows, excluding I/O.",
+  "encodings_per_row": 2000,
+  "expected_failure": "Callback FailedFinalizer.on_snapshot failed: injected finalizer failure",
+  "errors": 0,
+  "trace": [
+    {
+      "event": "a",
+      "best": null,
+      "selected": null,
+      "wait": 0,
+      "invalid": 1,
+      "lr": 0.1,
+      "reason": null
+    },
+    {
+      "event": "b",
+      "best": 0.7,
+      "selected": 2,
+      "wait": 0,
+      "invalid": 0,
+      "lr": 0.1,
+      "reason": null
+    },
+    {
+      "event": "c",
+      "best": 0.75,
+      "selected": 3,
+      "wait": 1,
+      "invalid": 0,
+      "lr": 0.05,
+      "reason": null
+    },
+    {
+      "event": "b",
+      "best": 0.75,
+      "selected": 3,
+      "wait": 1,
+      "invalid": 0,
+      "lr": 0.05,
+      "reason": null
+    },
+    {
+      "event": "d",
+      "best": 0.75,
+      "selected": 3,
+      "wait": 1,
+      "invalid": 1,
+      "lr": 0.05,
+      "reason": null
+    },
+    {
+      "event": "e",
+      "best": 0.75,
+      "selected": 3,
+      "wait": 1,
+      "invalid": 2,
+      "lr": 0.05,
+      "reason": null
+    },
+    {
+      "event": "log",
+      "best": 0.75,
+      "selected": 3,
+      "wait": 1,
+      "invalid": 2,
+      "lr": 0.05,
+      "reason": null
+    },
+    {
+      "event": "f",
+      "best": 0.75,
+      "selected": 3,
+      "wait": 2,
+      "invalid": 0,
+      "lr": 0.025,
+      "reason": "convergence"
+    }
+  ],
+  "repeats": [
+    {
+      "tracked": {
+        "replay_us": 907.732,
+        "writes": 8,
+        "bytes": 584,
+        "json_cpu_us_per_row": 2.0010828125
+      },
+      "baseline": {
+        "replay_us": 351.506,
+        "writes": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "baseline": {
+        "replay_us": 327.64,
+        "writes": 0,
+        "bytes": 0
+      },
+      "tracked": {
+        "replay_us": 844.248,
+        "writes": 8,
+        "bytes": 584,
+        "json_cpu_us_per_row": 1.9705958749999999
+      }
+    },
+    {
+      "tracked": {
+        "replay_us": 854.227,
+        "writes": 8,
+        "bytes": 584,
+        "json_cpu_us_per_row": 1.9879798124999999
+      },
+      "baseline": {
+        "replay_us": 325.908,
+        "writes": 0,
+        "bytes": 0
+      }
+    },
+    {
+      "baseline": {
+        "replay_us": 297.762,
+        "writes": 0,
+        "bytes": 0
+      },
+      "tracked": {
+        "replay_us": 812.944,
+        "writes": 8,
+        "bytes": 584,
+        "json_cpu_us_per_row": 1.9992521875
+      }
+    },
+    {
+      "tracked": {
+        "replay_us": 884.826,
+        "writes": 8,
+        "bytes": 584,
+        "json_cpu_us_per_row": 1.998025625
+      },
+      "baseline": {
+        "replay_us": 340.97,
+        "writes": 0,
+        "bytes": 0
+      }
+    }
+  ],
+  "summary": {
+    "tracked_replay_us": {
+      "median": 854.227,
+      "min": 812.944,
+      "max": 907.732
+    },
+    "tracked_writes": {
+      "median": 8,
+      "min": 8,
+      "max": 8
+    },
+    "tracked_bytes": {
+      "median": 584,
+      "min": 584,
+      "max": 584
+    },
+    "tracked_json_cpu_us_per_row": {
+      "median": 1.998025625,
+      "min": 1.9705958749999999,
+      "max": 2.0010828125
+    },
+    "baseline_replay_us": {
+      "median": 327.64,
+      "min": 297.762,
+      "max": 351.506
+    },
+    "baseline_writes": {
+      "median": 0,
+      "min": 0,
+      "max": 0
+    },
+    "baseline_bytes": {
+      "median": 0,
+      "min": 0,
+      "max": 0
+    }
+  }
+}

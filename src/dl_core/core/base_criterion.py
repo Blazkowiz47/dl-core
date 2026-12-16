@@ -9,6 +9,16 @@ from typing import Any, Dict
 import torch
 from torch.nn import Module
 
+from dl_core.contracts import (
+    ContractError,
+    Declaration,
+    TensorInput,
+    resolve_contract,
+    validate_contract,
+)
+from dl_core.execution import execution_scope
+from dl_core.profiling import observe_inputs, observe_outputs
+
 # Module-level logger
 logger = logging.getLogger(__name__)
 
@@ -21,7 +31,11 @@ class BaseCriterion(Module, ABC):
     standardized dictionary outputs for maximum flexibility.
     """
 
-    def __init__(self, config: Dict[str, Any], **kwargs):
+    inputs: Declaration = None
+    outputs: Declaration = None
+    _legacy_input_pair: tuple[str, str] | None = None
+
+    def __init__(self, config: Dict[str, Any], **kwargs: Any) -> None:
         """
         Initialize the base criterion.
 
@@ -34,78 +48,66 @@ class BaseCriterion(Module, ABC):
         self.logger = logging.getLogger(f"{self.__class__.__name__}")
         self.kwargs: Dict[str, Any] = kwargs
         self.name = self.__class__.__name__
+        self._input_contract = resolve_contract(self.inputs, config)
+        self._output_contract = resolve_contract(self.outputs, config)
+        if isinstance(self._output_contract, TensorInput):
+            raise ValueError(f"{self.name}.outputs must declare a dictionary")
 
         self.logger.debug(f"Initialized {self.name} criterion with config: {config}")
 
     @abstractmethod
     def compute_loss(
-        self, predictions: torch.Tensor, targets: torch.Tensor, **kwargs
+        self, predictions: dict | torch.Tensor, *args: Any, **kwargs: Any
     ) -> Dict[str, torch.Tensor]:
-        """
-        Compute loss components.
-
-        Must return dict with 'loss' key containing the total loss
-        for backpropagation. Other keys are optional (for logging).
-
-        Returns:
-            {
-              'loss': torch.Tensor,  # Required - for backward
-              'comp1': torch.Tensor, # Optional - for logging
-              'comp2': torch.Tensor, # Optional - for logging
-            }
-        """
+        """Return named losses for a declared input or legacy prediction/target pair."""
         raise NotImplementedError("Subclasses must implement compute_loss method")
 
-    def validate_output(self, loss_dict):
-        """Validate the output of compute_loss."""
-
-        assert isinstance(loss_dict, dict), (
-            f"{self.__class__.__name__}.compute_loss() must return dict, "
-            f"got {type(loss_dict)}"
-        )
-
-        assert "loss" in loss_dict, (
-            f"{self.__class__.__name__}.compute_loss() must return "
-            f"dict with 'loss' key. Got keys: {list(loss_dict.keys())}"
-        )
+    def validate_output(self, loss_dict: dict) -> None:
+        """Validate the legacy loss dictionary."""
+        validate_contract(["loss"], loss_dict, path=f"{self.name}.outputs")
 
     def forward(
-        self, predictions: torch.Tensor, targets: torch.Tensor, **kwargs
+        self,
+        predictions: dict | torch.Tensor,
+        targets: torch.Tensor | None = None,
+        **kwargs: Any,
     ) -> Dict[str, torch.Tensor]:
-        """
-        Forward pass with standardized dictionary output.
-
-        Args:
-            predictions: Model predictions tensor
-            targets: Ground truth targets tensor
-            **kwargs: Additional arguments (features, auxiliary outputs, etc.)
-
-        Returns:
-            Standardized loss dictionary:
-            {
-                "loss": torch.Tensor,  # Total weighted loss for backprop
-                "components": {        # Individual loss components
-                    "component_name": torch.Tensor,
-                    ...
-                },
-                "weights": {           # Weights used for each component
-                    "component_name": float,
-                    ...
-                }
-            }
-        """
-        self.validate_inputs(predictions, targets)
-        loss_components = self.compute_loss(predictions, targets, **kwargs)
-        self.validate_output(loss_components)
-
-        # # Log loss components for debugging
-        # if self.training:
-        #     component_str = ", ".join(
-        #         [f"{k}={v.item():.4f}" for k, v in loss_components.items()]
-        #     )
-        #     self.logger.debug(f"{self.name} components: {component_str}")
-
-        return loss_components
+        """Validate one declared input, retaining the legacy two-tensor form."""
+        name = getattr(self, "instance_name", self.name)
+        with execution_scope(component_type="criterion", component_name=name):
+            bindings = {}
+            if self._input_contract is None:
+                observe_inputs(
+                    {"predictions": predictions, "targets": targets, **kwargs}
+                )
+                self.validate_inputs(predictions, targets)
+                losses = self.compute_loss(predictions, targets, **kwargs)
+            else:
+                if targets is not None:
+                    if self._legacy_input_pair is None:
+                        raise ContractError(
+                            f"{name}.inputs: expected one argument, observed two"
+                        )
+                    prediction_key, target_key = self._legacy_input_pair
+                    predictions = {prediction_key: predictions, target_key: targets}
+                observe_inputs(predictions)
+                if kwargs:
+                    observe_inputs({"kwargs": kwargs})
+                bindings = validate_contract(
+                    self._input_contract, predictions, path=f"{name}.inputs"
+                )
+                losses = self.compute_loss(predictions, **kwargs)
+            if self._output_contract is None:
+                self.validate_output(losses)
+            else:
+                validate_contract(
+                    self._output_contract,
+                    losses,
+                    path=f"{name}.outputs",
+                    bindings=bindings,
+                )
+            observe_outputs(losses)
+            return losses
 
     def get_loss_info(self) -> Dict[str, Any]:
         """
@@ -131,19 +133,18 @@ class BaseCriterion(Module, ABC):
         Raises:
             ValueError: If inputs are invalid
         """
-        assert isinstance(predictions, torch.Tensor), (
-            f"predictions must be torch.Tensor, got {type(predictions)}"
-        )
-
-        assert isinstance(targets, torch.Tensor), (
-            f"targets must be torch.Tensor, got {type(targets)}"
-        )
-
-        assert predictions.device == targets.device, (
-            f"predictions and targets must be on same device, got {predictions.device} vs {targets.device}"
-        )
-
-        # Check batch size consistency
-        assert predictions.shape[0] == targets.shape[0], (
-            f"Batch size mismatch: predictions {predictions.shape[0]} vs targets {targets.shape[0]}"
-        )
+        path = f"{getattr(self, 'instance_name', self.name)}.inputs"
+        for key, tensor in (("predictions", predictions), ("targets", targets)):
+            if not isinstance(tensor, torch.Tensor) or not tensor.ndim:
+                raise ContractError(
+                    f"{path}.{key}: expected a batched tensor, observed "
+                    f"{type(tensor).__name__} with shape {getattr(tensor, 'shape', None)}"
+                )
+        if predictions.device != targets.device:
+            raise ContractError(
+                f"{path}: expected device {predictions.device}, observed {targets.device}"
+            )
+        if predictions.shape[0] != targets.shape[0]:
+            raise ContractError(
+                f"{path}: expected {predictions.shape[0]} targets, observed {targets.shape[0]}"
+            )

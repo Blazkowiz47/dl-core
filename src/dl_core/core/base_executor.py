@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from dl_core.core.base_tracker import BaseTracker
 from dl_core.core.registry import TRACKER_REGISTRY
+from dl_core.utils.config import load_config, snapshot_config
+from dl_core.utils.config_names import resolve_config_run_name
 from dl_core.utils.sweep_tracker import SweepTracker
 
 
@@ -66,6 +68,7 @@ class BaseExecutor(ABC):
         self.unknown_runs = []  # Jobs with indeterminate status due to connection issues
         self.logger = logging.getLogger(self.__class__.__name__)
         self.tracking_uri: Optional[str] = None
+        self._single_run_name: str | None = None
 
         # Extract common configs from sweep config (available to all executors)
         self.executor_config = sweep_config.get("executor", {})
@@ -597,8 +600,10 @@ class BaseExecutor(ABC):
                 self.logger.error(f"Config file not found: {config_path}")
                 return False
 
-            # Use config filename as default run name
-            run_name = run_name or config_file.stem
+            run_name = run_name or resolve_config_run_name(
+                load_config(config_file), config_path=config_file
+            )
+            self._single_run_name = run_name
 
             if self.dry_run:
                 self.logger.info(f"[DRY RUN] Would execute single run: {run_name}")
@@ -640,6 +645,7 @@ class BaseExecutor(ABC):
             traceback.print_exc()
             return False
         finally:
+            self._single_run_name = None
             if self._finalize_on_exit and not executor_finalized:
                 self.teardown()
 
@@ -708,8 +714,8 @@ class BaseExecutor(ABC):
         if self.dry_run:
             self.logger.debug(f"[DRY RUN] Would save config to: {config_path}")
         else:
-            with open(config_path, "w") as f:
-                yaml.dump(config, f, sort_keys=False)
+            with open(config_path, "w", encoding="utf-8") as f:
+                yaml.safe_dump(snapshot_config(config), f, sort_keys=False)
 
         return config_path
 
@@ -812,11 +818,12 @@ class BaseExecutor(ABC):
         """
         # Load config if not provided
         if run_config is None:
-            with open(config_path, "r") as f:
-                run_config = yaml.safe_load(f)
+            run_config = load_config(config_path)
 
         # Read accelerator from top-level (accelerator is a standalone component now)
         accelerator_config = run_config.get("accelerator", {}) if run_config else {}
+        if isinstance(accelerator_config, str):
+            accelerator_config = {"type": accelerator_config}
         accelerator_type = accelerator_config.get("type", "cpu")
 
         # Get log level from runtime config
@@ -860,6 +867,9 @@ class BaseExecutor(ABC):
                 log_level,
             ]
 
+        if run_config.get("_config_path"):
+            # Keep project discovery independent of the artifact output location.
+            cmd.extend(["--source-config", str(run_config["_config_path"])])
         return cmd
 
     def inject_tracking_params(

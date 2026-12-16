@@ -7,8 +7,10 @@ from typing import Any
 
 import torch
 
+from dl_core.execution import current_context
+
 from .base_dataset import AdaptiveComputationDataset
-from .base_trainer import EpochTrainer
+from .iteration_trainer import Trainer
 
 
 @dataclass
@@ -92,9 +94,9 @@ class AdaptiveComputationStepOutput:
     batch_data_updates: dict[str, Any] = field(default_factory=dict)
 
 
-class AdaptiveComputationTrainer(EpochTrainer):
+class AdaptiveComputationTrainer(Trainer):
     """
-    Epoch-based trainer foundation for adaptive-time computation models.
+    Trainer foundation for adaptive-time computation models.
 
     This subclass keeps the standard artifact, callback, accelerator, and
     distributed training flow, while adding a framework-level carry-state
@@ -103,6 +105,40 @@ class AdaptiveComputationTrainer(EpochTrainer):
     directly, or they can implement the ``adaptive_*_step`` hooks and return
     ``AdaptiveComputationStepOutput`` objects.
     """
+
+    # Hooks may retain state here to combine with the next batch's fresh carry.
+    carry_state: CarryState | None = None
+
+    def get_recovery_state(self) -> dict[str, Any]:
+        """Capture retained training carry and rank-local class stream cursors."""
+        wrapper = getattr(self, "dataset_wrapper", None)
+        positions = getattr(wrapper, "class_stream_positions", {})
+        return {
+            "carry_state": vars(self.carry_state).copy() if self.carry_state else None,
+            "class_stream_positions": {
+                split: dict(cursors) for split, cursors in positions.items()
+            },
+        }
+
+    def load_recovery_state(self, state: dict[str, Any]) -> None:
+        """Rebuild streams after dataset restore and reinstate retained carry."""
+        for split, positions in state["class_stream_positions"].items():
+            wrapper = self.adaptive_dataset()
+            if not positions:
+                wrapper.class_streams[split] = {}
+                wrapper.class_stream_positions[split] = {}
+                continue
+            wrapper.reset_class_stream(split)
+            records = wrapper.class_streams[split]
+            if records.keys() != positions.keys() or any(
+                not 0 <= pos <= len(records[label]) for label, pos in positions.items()
+            ):
+                raise ValueError(f"Cannot restore changed adaptive class stream for {split}")
+            wrapper.class_stream_positions[split] = dict(positions)
+        carry = state["carry_state"]
+        self.carry_state = (
+            CarryState(**self.accelerator.to_device(dict(carry))) if carry is not None else None
+        )
 
     @property
     def adaptive_computation_config(self) -> dict[str, Any]:
@@ -146,22 +182,19 @@ class AdaptiveComputationTrainer(EpochTrainer):
         """Build the initial carry state for one adaptive-computation batch."""
 
         labels = batch_data.get("label")
-        device: torch.device | None = None
-        batch_size = 0
-
-        if torch.is_tensor(labels):
-            device = labels.device
-            batch_size = int(labels.shape[0])
-        else:
-            try:
-                batch_size = int(self._get_batch_size(batch_data))
-            except Exception:
-                batch_size = 0
+        device = labels.device if torch.is_tensor(labels) else None
+        context = current_context()
+        batch_size = context.batch_size if context else None
+        if batch_size is None:
+            batch_size = (
+                int(labels.shape[0]) if torch.is_tensor(labels)
+                else self.get_batch_size(batch_data)
+            )
 
         steps = torch.zeros(batch_size, dtype=torch.long, device=device)
         halted = torch.zeros(batch_size, dtype=torch.bool, device=device)
         return CarryState(
-            current_batch=batch_data,
+            current_batch=dict(batch_data),
             step=0,
             steps=steps,
             halted=halted,
@@ -253,7 +286,7 @@ class AdaptiveComputationTrainer(EpochTrainer):
         self,
         batch_data: dict[str, torch.Tensor],
         batch_idx: int,
-    ) -> dict[str, float]:
+    ) -> dict[str, Any]:
         """Dispatch one training step through the adaptive step hook."""
 
         carry_state = self.initialize_carry_state(batch_data, "train")
@@ -265,7 +298,7 @@ class AdaptiveComputationTrainer(EpochTrainer):
             step_output,
         )
 
-    def test_step(self, batch_data: dict[str, torch.Tensor]) -> dict[str, float]:
+    def test_step(self, batch_data: dict[str, torch.Tensor]) -> dict[str, Any]:
         """Dispatch one test step through the adaptive step hook."""
 
         carry_state = self.initialize_carry_state(batch_data, "test")
@@ -280,7 +313,7 @@ class AdaptiveComputationTrainer(EpochTrainer):
     def validation_step(
         self,
         batch_data: dict[str, torch.Tensor],
-    ) -> dict[str, float]:
+    ) -> dict[str, Any]:
         """Dispatch one validation step through the adaptive step hook."""
 
         carry_state = self.initialize_carry_state(batch_data, "validation")
@@ -350,7 +383,7 @@ class AdaptiveComputationTrainer(EpochTrainer):
         batch_data: dict[str, Any],
         carry_state: CarryState,
         step_output: AdaptiveComputationStepOutput,
-    ) -> dict[str, float]:
+    ) -> dict[str, Any]:
         """Convert a structured ACT step output into scalar step metrics."""
 
         resolved_carry_state = step_output.carry_state or carry_state
@@ -359,7 +392,7 @@ class AdaptiveComputationTrainer(EpochTrainer):
         if batch_updates:
             batch_data.update(batch_updates)
 
-        step_metrics = {
+        step_metrics: dict[str, Any] = {
             key: float(value) for key, value in step_output.metrics.items()
         }
 
@@ -368,12 +401,10 @@ class AdaptiveComputationTrainer(EpochTrainer):
 
         probabilities = step_output.probabilities
         if probabilities is not None:
-            if self.metric_managers:
-                for manager in self.metric_managers.values():
-                    manager.update(split, probabilities, batch_data)
+            step_metrics["probabilities"] = probabilities
             step_metrics["probabilities_tensor"] = probabilities
 
-        return step_metrics
+        return self._step_outputs(split, batch_data, step_metrics)
 
     def _loss_to_float(self, loss: torch.Tensor | float) -> float:
         """Convert a scalar tensor or float loss into a Python float."""

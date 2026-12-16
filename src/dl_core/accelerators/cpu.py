@@ -86,14 +86,6 @@ class CPUAccelerator(BaseAccelerator):
         """Return model as-is (no wrapping on CPU)."""
         return model
 
-    def get_accelerator_state(self) -> Dict[str, Any]:
-        """No accelerator state for CPU."""
-        return {}
-
-    def load_accelerator_state(self, state: Dict[str, Any]) -> None:
-        """No-op for CPU."""
-        pass
-
     def is_main_process(self) -> bool:
         """Always main process for CPU."""
         return True

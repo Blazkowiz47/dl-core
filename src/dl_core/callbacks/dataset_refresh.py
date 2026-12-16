@@ -13,6 +13,7 @@ from dl_core.core.registry import register_callback
 class DatasetRefreshCallback(Callback):
     """Refresh selected dataset splits and rebuild their dataloaders."""
 
+    requires_all_ranks = True
     CONFIG_FIELDS = Callback.CONFIG_FIELDS + [
         config_field(
             "trigger",

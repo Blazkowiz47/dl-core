@@ -9,11 +9,14 @@ import torch
 from dl_core.core import (
     AdaptiveComputationStepOutput,
     AdaptiveComputationTrainer,
+    BaseTrainer,
     CarryState,
     EpochTrainer,
     IterationTrainer,
+    RLTrainer,
     SequenceStepOutput,
     SequenceTrainer,
+    Trainer,
 )
 from dl_core.trainers import StandardTrainer
 
@@ -126,13 +129,16 @@ class _ConcreteAdaptiveTrainer(AdaptiveComputationTrainer):
         return AdaptiveComputationStepOutput(metrics={"ponder_penalty": 0.08})
 
 
-def test_base_trainer_is_not_exported() -> None:
-    """The ambiguous trainer alias should be removed from the public API."""
+def test_public_ordinary_trainer_hierarchy() -> None:
+    """Ordinary trainers share one lifecycle, independent of RL."""
 
     import dl_core.core as core
 
-    assert not hasattr(core, "BaseTrainer")
-    assert "BaseTrainer" not in core.__all__
+    assert {"BaseTrainer", "Trainer", "EpochTrainer", "IterationTrainer"} <= set(core.__all__)
+    assert issubclass(Trainer, BaseTrainer)
+    assert issubclass(EpochTrainer, BaseTrainer)
+    assert issubclass(IterationTrainer, Trainer)
+    assert not issubclass(RLTrainer, BaseTrainer)
 
 
 def test_iteration_trainer_is_exported() -> None:
@@ -141,10 +147,11 @@ def test_iteration_trainer_is_exported() -> None:
     assert IterationTrainer.__name__ == "IterationTrainer"
 
 
-def test_standard_trainer_uses_epoch_trainer() -> None:
-    """The built-in standard trainer should extend the epoch-based base."""
+def test_ordinary_trainers_use_unified_lifecycle() -> None:
+    """The specialized trainers inherit the same budget and scheduling rules."""
 
-    assert issubclass(StandardTrainer, EpochTrainer)
+    for trainer in (StandardTrainer, SequenceTrainer, AdaptiveComputationTrainer):
+        assert issubclass(trainer, Trainer)
 
 
 def test_sequence_trainer_exposes_sequence_config() -> None:

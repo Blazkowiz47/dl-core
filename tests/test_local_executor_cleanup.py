@@ -97,7 +97,7 @@ def test_launch_error_preserves_other_results_and_closes_owned_pipes(
         descriptors.append((index, path))
     executor = LocalExecutor({"sweep_file": str(sweep_path)}, "demo", "sweep-1")
     monkeypatch.setattr(executor, "build_command", lambda path, config: (
-        [str(tmp_path / "missing-command")] if Path(path).stem == "run-1"
+        [str(tmp_path / "missing-command")] if config["runtime"]["name"] == "job-1"
         else [sys.executable, "-c", "print('dummy finished')"]
     ))
     processes: list[subprocess.Popen[bytes]] = []

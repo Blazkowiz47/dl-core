@@ -19,6 +19,7 @@ from dl_core.core import (
     EXECUTOR_REGISTRY,
     METRIC_MANAGER_REGISTRY,
     METRIC_REGISTRY,
+    METRIC_STATE_REGISTRY,
     MODEL_REGISTRY,
     OPTIMIZER_REGISTRY,
     SAMPLER_REGISTRY,
@@ -112,6 +113,13 @@ _COMPONENT_SPECS = {
         init_docstring="Local metric extensions.",
         register_name="register_metric",
     ),
+    "metric_state": ComponentSpec(
+        canonical_name="metric_state",
+        package_dir="metric_states",
+        class_suffix="State",
+        init_docstring="Local metric state extensions.",
+        register_name="register_metric_state",
+    ),
     "metric_manager": ComponentSpec(
         canonical_name="metric_manager",
         package_dir="metric_managers",
@@ -163,6 +171,7 @@ _COMPONENT_BASE_REGISTRIES: dict[str, ComponentRegistry] = {
     "executor": EXECUTOR_REGISTRY,
     "episode_manager": EPISODE_MANAGER_REGISTRY,
     "metric": METRIC_REGISTRY,
+    "metric_state": METRIC_STATE_REGISTRY,
     "metric_manager": METRIC_MANAGER_REGISTRY,
     "model": MODEL_REGISTRY,
     "optimizer": OPTIMIZER_REGISTRY,
@@ -210,6 +219,12 @@ _DEFAULT_COMPONENT_BASE_SPECS = {
         base_class="BaseMetric",
         class_docstring="Local metric scaffold based on BaseMetric.",
     ),
+    "metric_state": ComponentBaseSpec(
+        canonical_name="metric_state",
+        import_path="dl_core.metric_states",
+        base_class="MetricState",
+        class_docstring="Accumulate sample counts across batches.",
+    ),
     "metric_manager": ComponentBaseSpec(
         canonical_name="metric_manager",
         import_path="dl_core.core",
@@ -245,8 +260,8 @@ _DEFAULT_COMPONENT_BASE_SPECS = {
     "trainer": ComponentBaseSpec(
         canonical_name="trainer",
         import_path="dl_core.core",
-        base_class="IterationTrainer",
-        class_docstring="Local trainer scaffold based on IterationTrainer.",
+        base_class="Trainer",
+        class_docstring="Route named components through the shared training loop.",
     ),
 }
 
@@ -267,6 +282,9 @@ _COMPONENT_TYPE_ALIASES = {
     "episodemanagers": "episode_manager",
     "metric": "metric",
     "metrics": "metric",
+    "metric_state": "metric_state",
+    "metric_states": "metric_state",
+    "metricstate": "metric_state",
     "metricmanager": "metric_manager",
     "metric_manager": "metric_manager",
     "metric_managers": "metric_manager",
@@ -326,18 +344,7 @@ _CORE_DATASET_BASE_SPECS = {
 }
 
 _CORE_TRAINER_BASE_SPECS = {
-    "epochtrainer": ComponentBaseSpec(
-        canonical_name="epochtrainer",
-        import_path="dl_core.core",
-        base_class="EpochTrainer",
-        class_docstring="Local trainer scaffold based on EpochTrainer.",
-    ),
-    "iterationtrainer": ComponentBaseSpec(
-        canonical_name="iterationtrainer",
-        import_path="dl_core.core",
-        base_class="IterationTrainer",
-        class_docstring="Local trainer scaffold based on IterationTrainer.",
-    ),
+    "trainer": _DEFAULT_COMPONENT_BASE_SPECS["trainer"],
     "nlptrainer": ComponentBaseSpec(
         canonical_name="nlptrainer",
         import_path="dl_core.core",
@@ -386,12 +393,13 @@ _DATASET_BASE_ALIASES = {
 }
 
 _TRAINER_BASE_ALIASES = {
-    "epoch": "epochtrainer",
-    "epoch_trainer": "epochtrainer",
-    "epochtrainer": "epochtrainer",
-    "iteration": "iterationtrainer",
-    "iteration_trainer": "iterationtrainer",
-    "iterationtrainer": "iterationtrainer",
+    "trainer": "trainer",
+    "epoch": "trainer",
+    "epoch_trainer": "trainer",
+    "epochtrainer": "trainer",
+    "iteration": "trainer",
+    "iteration_trainer": "trainer",
+    "iterationtrainer": "trainer",
     "nlp": "nlptrainer",
     "nlp_trainer": "nlptrainer",
     "nlptrainer": "nlptrainer",
@@ -460,11 +468,11 @@ def normalize_dataset_base(dataset_base: str | None) -> str:
 def normalize_trainer_base(trainer_base: str | None) -> str:
     """Normalize a user-provided trainer base string."""
     if trainer_base is None:
-        return "iterationtrainer"
+        return "trainer"
 
     key = _normalize_base_name(trainer_base)
     if key is None:
-        return "iterationtrainer"
+        return "trainer"
 
     canonical_name = _TRAINER_BASE_ALIASES.get(key, key)
     if canonical_name not in _trainer_base_specs():
@@ -637,6 +645,29 @@ def _render_component(
                 base_class=metric_base.base_class,
                 class_docstring=metric_base.class_docstring,
             )
+    if spec.canonical_name == "metric_state":
+        state_base = _component_base_required(component_base)
+        if _is_default_component_base(spec.canonical_name, state_base):
+            return f'''"""Local mergeable metric state."""
+
+from torch import Tensor
+
+from dl_core.core import register_metric_state
+from dl_core.metric_states import MetricState
+
+
+@register_metric_state({registry_literal})
+class {class_name}(MetricState):
+    """{state_base.class_docstring}"""
+
+    bindings = {{"labels": "batch.label"}}
+    reductions = {{"count": "sum"}}
+
+    def accumulate(self, inputs: dict[str, Tensor]) -> dict[str, Tensor]:
+        """Return this batch's contribution on the same device as the labels."""
+        labels = inputs["labels"]
+        return {{"count": labels.new_tensor(len(labels))}}
+'''
     if spec.canonical_name == "metric_manager":
         metric_manager_base = _component_base_required(component_base)
         if _is_default_component_base(spec.canonical_name, metric_manager_base):
@@ -946,15 +977,11 @@ class {class_name}({base_class}):
         # config_field("enabled", "bool", "Enable this callback.", default=True),
     ]
 
-    # TODO: Override the base behavior here when needed.
-    # TODO: Store epoch-scoped artifacts under
-    # ``self.trainer.artifact_manager.get_epoch_dir(epoch)`` or a more specific
-    # helper like ``get_epoch_training_plots_dir(epoch)``.
-    # TODO: Store end-of-run artifacts under
-    # ``self.trainer.artifact_manager.get_final_dir()``.
-    # TODO: The MLflow callback uploads ``epoch_<n>/`` after each epoch and
-    # ``final/`` plus ``config.yaml`` at training end.
-    pass
+    # For tracking, set use_snapshots = True and implement
+    # on_snapshot(self, split, index, evaluation_id, results).
+    # Consume each finalized snapshot once and upload only committed artifacts.
+    # Choose scope = "main_rank" for a single writer. Collectives require
+    # "all_ranks". Keep the YAML callback ID stable across resumes.
 """
 
 
@@ -1020,15 +1047,17 @@ from {import_path} import {base_class}
 class {class_name}({base_class}):
     """{class_docstring}"""
 
+    inputs = ("logits", "label")
+    outputs = ("loss",)
+
     def compute_loss(
         self,
-        predictions: torch.Tensor,
-        targets: torch.Tensor,
+        inputs: dict[str, torch.Tensor],
         **kwargs: Any,
     ) -> dict[str, torch.Tensor]:
         """Return a loss dictionary with at least a ``loss`` key."""
         raise NotImplementedError(
-            "TODO: compute one or more loss terms and return "
+            "TODO: compute this objective from the declared inputs and return "
             "{{'loss': total_loss, ...}}."
         )
 '''
@@ -1145,30 +1174,13 @@ class {class_name}({base_class}):
         if state:
             raise ValueError("TODO: validate and restore algorithm state.")
 '''
-    return _epoch_trainer_component(
-        registry_literal=registry_literal,
-        class_name=class_name,
-        import_path=import_path,
-        base_class=base_class,
-        class_docstring=class_docstring,
-    )
-
-
-def _epoch_trainer_component(
-    *,
-    registry_literal: str,
-    class_name: str,
-    import_path: str,
-    base_class: str,
-    class_docstring: str,
-) -> str:
-    """Render an epoch-oriented trainer scaffold."""
-
-    return f'''"""Local trainer scaffold."""
+    return f'''"""Local trainer with the scaffold's classification route."""
 
 from __future__ import annotations
 
-import torch
+from typing import Any
+
+from torch import Tensor
 
 from dl_core.core import register_trainer
 from {import_path} import {base_class}
@@ -1178,46 +1190,30 @@ from {import_path} import {base_class}
 class {class_name}({base_class}):
     """{class_docstring}"""
 
-    def setup_model(self) -> None:
-        """Initialize models and store them in ``self.models``."""
-        raise NotImplementedError("TODO: populate self.models in setup_model().")
+    def forward_step(self, batch_data: dict[str, Any]) -> dict[str, Tensor]:
+        """Route predictions and targets into the registered criterion."""
+        predictions = self.models["classifier"]({{"image": batch_data["image"]}})
+        objective = self.criterions["classification"]({{
+            "logits": predictions["logits"],
+            "label": batch_data["label"],
+        }})
+        return {{**predictions, "loss": objective["loss"]}}
 
-    def setup_criterion(self) -> None:
-        """Initialize criterions and store them in ``self.criterions``."""
-        raise NotImplementedError(
-            "TODO: populate self.criterions in setup_criterion()."
-        )
+    def train_step(self, batch_data: dict[str, Any], batch_idx: int) -> dict[str, Tensor]:
+        """Request one optimizer update and return tensors for metric dispatch."""
+        with self.optimization_context("classifier"):
+            outputs = self.forward_step(batch_data)
+            self.backward(outputs["loss"])
+        self.optimizer_step("classifier")
+        return outputs
 
-    def setup_optimizer(self) -> None:
-        """Initialize optimizers and store them in ``self.optimizers``."""
-        raise NotImplementedError(
-            "TODO: populate self.optimizers in setup_optimizer()."
-        )
+    def validation_step(self, batch_data: dict[str, Any]) -> dict[str, Tensor]:
+        """Evaluate the same objective on validation data."""
+        return self.forward_step(batch_data)
 
-    def setup_scheduler(self) -> None:
-        """Initialize schedulers and store them in ``self.schedulers``."""
-        raise NotImplementedError(
-            "TODO: populate self.schedulers in setup_scheduler()."
-        )
-
-    def train_step(
-        self,
-        batch_data: dict[str, torch.Tensor],
-        batch_idx: int,
-    ) -> dict[str, float]:
-        """Run one training step and return scalar metrics."""
-        raise NotImplementedError("TODO: implement train_step().")
-
-    def test_step(self, batch_data: dict[str, torch.Tensor]) -> dict[str, float]:
-        """Run one test step and return scalar metrics."""
-        raise NotImplementedError("TODO: implement test_step().")
-
-    def validation_step(
-        self,
-        batch_data: dict[str, torch.Tensor],
-    ) -> dict[str, float]:
-        """Run one validation step and return scalar metrics."""
-        raise NotImplementedError("TODO: implement validation_step().")
+    def test_step(self, batch_data: dict[str, Any]) -> dict[str, Tensor]:
+        """Evaluate the same objective on test data."""
+        return self.forward_step(batch_data)
 '''
 
 
@@ -1244,28 +1240,6 @@ from {import_path} import {base_class}
 @register_trainer({registry_literal})
 class {class_name}({base_class}):
     """{class_docstring}"""
-
-    def setup_model(self) -> None:
-        """Initialize models and store them in ``self.models``."""
-        raise NotImplementedError("TODO: populate self.models in setup_model().")
-
-    def setup_criterion(self) -> None:
-        """Initialize criterions and store them in ``self.criterions``."""
-        raise NotImplementedError(
-            "TODO: populate self.criterions in setup_criterion()."
-        )
-
-    def setup_optimizer(self) -> None:
-        """Initialize optimizers and store them in ``self.optimizers``."""
-        raise NotImplementedError(
-            "TODO: populate self.optimizers in setup_optimizer()."
-        )
-
-    def setup_scheduler(self) -> None:
-        """Initialize schedulers and store them in ``self.schedulers``."""
-        raise NotImplementedError(
-            "TODO: populate self.schedulers in setup_scheduler()."
-        )
 
     def sequence_train_step(
         self,
@@ -1325,28 +1299,6 @@ from {import_path} import {base_class}
 @register_trainer({registry_literal})
 class {class_name}({base_class}):
     """{class_docstring}"""
-
-    def setup_model(self) -> None:
-        """Initialize models and store them in ``self.models``."""
-        raise NotImplementedError("TODO: populate self.models in setup_model().")
-
-    def setup_criterion(self) -> None:
-        """Initialize criterions and store them in ``self.criterions``."""
-        raise NotImplementedError(
-            "TODO: populate self.criterions in setup_criterion()."
-        )
-
-    def setup_optimizer(self) -> None:
-        """Initialize optimizers and store them in ``self.optimizers``."""
-        raise NotImplementedError(
-            "TODO: populate self.optimizers in setup_optimizer()."
-        )
-
-    def setup_scheduler(self) -> None:
-        """Initialize schedulers and store them in ``self.schedulers``."""
-        raise NotImplementedError(
-            "TODO: populate self.schedulers in setup_scheduler()."
-        )
 
     def adaptive_train_step(
         self,
@@ -1743,6 +1695,11 @@ from {base_spec.import_path} import {base_spec.base_class}
 @register_dataset({registry_literal})
 class {class_name}({base_spec.base_class}):
     """{base_spec.class_docstring}"""
+
+    # Add shape and dtype specs or a synthetic sample hook before synthetic smoke.
+    outputs = ("image", "label", "path")
+    batch_size_key = "image"
+
 {file_extensions_block}    def get_file_list(self, split: str) -> list[dict[str, Any]]:
         """Return one record per sample for the requested split."""
         raise NotImplementedError(
@@ -1975,8 +1932,6 @@ from __future__ import annotations
 
 from typing import Any
 
-import numpy as np
-
 from dl_core.core import register_metric
 from {import_path} import {base_class}
 
@@ -1985,17 +1940,15 @@ from {import_path} import {base_class}
 class {class_name}({base_class}):
     """{class_docstring}"""
 
-    def compute(
-        self,
-        predictions: np.ndarray,
-        labels: np.ndarray,
-        **kwargs: Any,
-    ) -> dict[str, float]:
-        """Compute one or more scalar metrics from numpy arrays."""
-        raise NotImplementedError(
-            "TODO: compute metric values and return "
-            "{{'my_metric': float_value}}."
-        )
+    bindings = {{"matrix": "classification.matrix"}}
+    outputs = ("misclassification_rate",)
+
+    def compute(self, inputs: dict[str, Any]) -> dict[str, float | None]:
+        """Example misclassification fraction. Adapt the formula and output key together."""
+        matrix = inputs["matrix"].double()
+        total = matrix.sum()
+        rate = 1.0 - float(matrix.diagonal().sum() / total) if total else None
+        return {{"misclassification_rate": rate}}
 '''
 
 
@@ -2057,18 +2010,21 @@ from {import_path} import {base_class}
 class {class_name}({base_class}):
     """{class_docstring}"""
 
+    inputs = ("image",)
+    outputs = ("logits",)
+
     def compute_forward(
         self,
         batch_data: dict[str, Any],
         **kwargs: Any,
     ) -> dict[str, torch.Tensor]:
-        """Return probabilities, logits, and optional feature tensors."""
+        """Return the declared predictions and optional features."""
         # 1. Retrieve and prepare values from batch_data.
         # 2. Run the prepared values through the model elements.
         # 3. Build and return the final output dictionary.
         raise NotImplementedError(
             "TODO: compute logits from batch_data and return "
-            "{{'probabilities': ..., 'logits': ..., 'features': ...}}."
+            "{{'logits': ...}}."
         )
 '''
 

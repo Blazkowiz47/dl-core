@@ -12,23 +12,20 @@ template_name: my_experiment_sweep
 base_config: ./base.yaml
 
 fixed:
-  accelerator: preset:accelerators.cpu
-  executor: preset:executors.local
   runtime:
     log_level: INFO
   trainer:
     my_exp:
       iterations: 20
 
-default_grid:
-  optimizers.lr: [1e-4, 5e-4]
+default_grid: {}
 
 tracking:
   # experiment_name: my_project
   # Optional tracker destination override. Defaults to the repository root name.
   # sweep_name: my_custom_sweep
   # Optional sweep grouping override. Defaults to the sweep filename.
-  run_name_template: "lr_{optimizers.lr}"
+  run_name_template: "lr_${optimizers.classifier.lr}"
 
 seeds: [2025]
 ```
@@ -41,22 +38,38 @@ The normal user file extends the base template:
 extends_template: "../configs/base_sweep.yaml"
 description: "Basic learning rate sweep"
 
+fixed:
+  accelerators: preset:accelerators.cpu
+  executors: preset:executors.local
+
 grid:
-  optimizers.lr: [0.001, 0.0001]
+  optimizers.classifier.lr: [0.001, 0.0001]
 ```
 
 ## Generated Output
 
-When you run a sweep, `dl-core`:
+The sweep resolves `base_config` relative to its template and composes the
+base experiment with its own parents and presets. Each combination starts
+with a separate copy. Template and user fixed settings apply first, then
+explicit accelerator and executor selections, grid values, constraint
+assignments and the selected seed. Explicit CLI overrides apply last.
+A grid value replaces an expression at
+the same path. References to that path see the replacement.
 
-1. loads the base config
-2. resolves presets and expands the grid across seeds
-3. for each run, applies fixed defaults to the base config, then explicit
-   sweep-level accelerator and executor choices, then grid values (grid wins)
-4. resolves a concrete run name using `tracking.run_name_template` when present,
-   otherwise the grid values and seed; final names must be unique, and template
-   authors choose which fields define a run's identity
-5. writes concrete configs next to the sweep file under `experiments/<sweep_name>/`
+Use `${...}` in tracking templates. The builder still accepts `{path}`
+and appends `_seed_${seed}` if the template omits the seed. The example
+produces `lr_0.001_seed_2025` and `lr_0.0001_seed_2025`. A name must be
+unique and knowable before dispatch. A value such as
+`runtime.steps_per_epoch` depends on the actual loader and cannot name a run.
+
+```bash
+uv run dl-sweep experiments/lr_sweep.yaml --preview
+uv run dl-sweep experiments/lr_sweep.yaml --dry-run
+```
+
+Check the preview for the intended names, values and selection. Dry runs
+write launch configs under `experiments/<sweep_name>/`. Fields that require
+runtime information may still contain expressions in these files.
 
 Unique names prevent config and artifact collisions without requiring an
 explicit `runtime.name` in the scaffold. A fresh execution asks for confirmation
@@ -66,7 +79,13 @@ writes generated run YAML but does not replace the tracker. Resume uses the
 stored run names to keep the original selection and tracker rows even if grid
 order changes.
 
-During execution, the local sweep path also writes:
+A new executed sweep saves the original launch inputs under
+`experiments/<sweep_name>/launch/<sweep_id>.yaml`. Keep this directory
+with the tracker. Retries reuse the saved inputs even if you edit the
+base or presets. Older trackers without a snapshot rely on the original
+configuration and selection. Use a distinct sweep for changed inputs.
+
+During execution, the local sweep path also writes
 
 - `experiments/<sweep_name>/sweep_tracking.json`
 - `artifacts/sweeps/<sweep>/<run>/final/metrics/summary.json`
@@ -170,7 +189,7 @@ You can also rank explicitly by one or more metrics:
 
 ```bash
 uv run dl-analyze --sweep experiments/lr_sweep.yaml \
-  --metric test/eer --mode min \
+  --metric test/f1 --mode max \
   --metric test/accuracy --mode max \
   --rank-method rank-sum
 ```

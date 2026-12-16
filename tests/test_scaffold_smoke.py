@@ -162,7 +162,8 @@ def _update_lr_sweep(repo_dir: Path) -> None:
     """Limit the scaffolded LR sweep to a single fast run."""
     sweep_path = repo_dir / "experiments" / "lr_sweep.yaml"
     sweep_config = yaml.safe_load(sweep_path.read_text(encoding="utf-8"))
-    sweep_config["grid"] = {"optimizers.lr": [0.001]}
+    sweep_config["grid"] = {"optimizers.classifier.lr": [0.001]}
+    sweep_config["fixed"]["trainer.smoke_e2e.iterations"] = 3
     sweep_path.write_text(
         yaml.dump(sweep_config, sort_keys=False),
         encoding="utf-8",
@@ -186,11 +187,23 @@ def test_scaffold_smoke_repo_runs_dl_run_and_dl_sweep() -> None:
         )
 
         repo_dir = root_dir / repo_name
+        debug = "experiments/debug.yaml"
+        _run_entrypoint("dl-run", "--config", debug, "--validate-only", cwd=repo_dir)
+        smoke = _run_entrypoint("dl-smoke", "--synthetic", "--config", debug, cwd=repo_dir)
+        for phase in ("train", "validation", "test"):
+            assert f"{phase}_step output" in smoke
+        assert "Unobserved: none" in smoke
+        assert not (repo_dir / "artifacts").exists()
+        _run_entrypoint("dl-sweep", "experiments/lr_sweep.yaml", "--preview", cwd=repo_dir)
+        assert not (repo_dir / "experiments" / "lr_sweep").exists()
+
         _write_dummy_dataset_wrapper(repo_dir, dataset_name)
         _update_base_config(repo_dir, dataset_name)
-        shutil.copyfile(
-            repo_dir / "configs" / "base.yaml",
-            repo_dir / "experiments" / "debug.yaml",
+        real = _run_entrypoint("dl-smoke", "--config", debug, cwd=repo_dir)
+        assert "Source: real" in real
+        assert "train_step output" in real
+        (repo_dir / "experiments" / "baseline.yaml").write_text(
+            "extends: ../configs/base.yaml\n", encoding="utf-8"
         )
         _update_lr_sweep(repo_dir)
 
@@ -216,7 +229,7 @@ def test_scaffold_smoke_repo_runs_dl_run_and_dl_sweep() -> None:
         _run_entrypoint(
             "dl-run",
             "--config",
-            "experiments/debug.yaml",
+            "experiments/baseline.yaml",
             cwd=repo_dir,
         )
         _run_entrypoint(

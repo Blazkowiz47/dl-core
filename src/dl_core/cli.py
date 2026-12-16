@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+from pathlib import Path
 
 from dl_core.component_describer import (
     describe_component,
@@ -38,11 +40,11 @@ def main(argv: list[str] | None = None) -> int:
         epilog=(
             "Top-level CLIs:\n"
             "  dl-init             Initialize an experiment repository scaffold.\n"
-            "  dl-core             Add, list, and describe registered types.\n"
+            "  dl-core             Manage components and inspect run diagnostics.\n"
             "  dl-inspect-dataset  Summarize split sizes and one batch preview.\n"
             "  dl-sync             Download tracked remote artifacts locally.\n"
             "  dl-run              Run one config locally.\n"
-            "  dl-smoke            Check one dataset batch and one model forward.\n"
+            "  dl-smoke            Exercise trainer steps on real or synthetic data.\n"
             "  dl-sweep            Expand and execute a sweep config.\n"
             "  dl-analyze          Inspect saved sweep results.\n"
             "  dl-migrate          Reserved for future repository migrations.\n"
@@ -58,7 +60,7 @@ def main(argv: list[str] | None = None) -> int:
             "  uv run dl-core add callback MyMetrics\n"
             "  uv run dl-inspect-dataset --config configs/base.yaml\n"
             "  uv run dl-sync --sweep experiments/lr_sweep.yaml --artifacts\n"
-            "  uv run dl-smoke --config configs/base.yaml\n"
+            "  uv run dl-smoke --synthetic --config experiments/debug.yaml\n"
             "  uv run dl-run --config configs/base.yaml\n"
             "  uv run dl-sweep experiments/lr_sweep.yaml\n"
             "  uv run dl-analyze --sweep experiments/lr_sweep.yaml"
@@ -92,8 +94,7 @@ def main(argv: list[str] | None = None) -> int:
             "Other component examples:\n"
             "  dl-core add model MyResNet\n"
             "  dl-core add trainer MyTrainer\n"
-            "  dl-core add trainer StreamTrainer\n"
-            "  dl-core add trainer EpochTrainer --base epochtrainer\n"
+            "  dl-core add trainer StreamTrainer --base trainer\n"
             "  dl-core add trainer TextTrainer --base nlptrainer\n"
             "  dl-core add trainer RecursiveTrainer --base acttrainer\n"
             "  dl-core add trainer MyPolicy --base rltrainer\n"
@@ -109,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
             "  dl-core add criterion MyLoss\n"
             "  dl-core add augmentation MyAugmentation\n"
             "  dl-core add metric MyMetric\n"
+            "  dl-core add metric_state SampleCount\n"
             "  dl-core add executor MyExecutor"
         ),
     )
@@ -249,7 +251,24 @@ def main(argv: list[str] | None = None) -> int:
         help="Print the registry listing as JSON instead of human-readable text.",
     )
 
+    diagnostics = subparsers.add_parser(
+        "diagnostics", help="Inspect or maintain a single recorded training attempt."
+    )
+    diagnostics.add_argument("action", choices=("report", "compact", "delete"))
+    diagnostics.add_argument("attempt", type=Path, help="Path to diagnostics/attempt_<id>.")
+
     args = parser.parse_args(argv)
+    if args.command == "diagnostics":
+        from dl_core.diagnostics.report import maintain_attempt, report_attempt
+
+        try:
+            if args.action == "report":
+                print(json.dumps(report_attempt(args.attempt), indent=2))
+            else:
+                maintain_attempt(args.attempt, delete=args.action == "delete")
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        return 0
     if args.command == "add":
         normalized_add_target = args.component_type.strip().lower().replace(
             "-", "_"

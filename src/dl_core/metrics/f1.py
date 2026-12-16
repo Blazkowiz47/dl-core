@@ -18,10 +18,12 @@ class F1Metric(BaseMetric):
     Pure function implementation - no state, no distributed logic.
     Supports both binary and multiclass classification.
 
-    COMPUTATION MODE: GATHER_THEN_COMPUTE
-    F1 score computation is sensitive to class distribution, so we
-    gather all data before computing.
+    Generic results use global counts and fractions. The legacy two-array
+    interface returns a percentage.
     """
+
+    bindings = {key: f"classification.{key}" for key in ("tp", "fp", "fn")}
+    outputs = ("f1",)
 
     CONFIG_FIELDS = [
         config_field(
@@ -55,8 +57,9 @@ class F1Metric(BaseMetric):
         )
 
     def compute(
-        self, predictions: np.ndarray, labels: np.ndarray, **kwargs: Any
-    ) -> Dict[str, float]:
+        self, inputs: dict[str, Any] | np.ndarray | None = None,
+        labels: np.ndarray | None = None, **kwargs: Any,
+    ) -> dict[str, float | None]:
         """
         Compute F1 score from predictions and labels.
 
@@ -79,6 +82,25 @@ class F1Metric(BaseMetric):
             >>> print(result)  # doctest: +SKIP
             {"f1": 100.0}
         """
+        if isinstance(inputs, dict):
+            tp, fp, fn = (inputs[key].double() for key in ("tp", "fp", "fn"))
+            average = self.config.get("average", "binary" if len(tp) == 2 else "macro")
+            denominator = 2 * tp + fp + fn
+            scores = 2 * tp / denominator.clamp_min(1)
+            if average == "binary" and len(tp) == 2:
+                return {"f1": float(scores[1]) if denominator[1] else None}
+            if average == "micro":
+                return {"f1": float(2 * tp.sum() / denominator.sum())}
+            if average == "macro":
+                return {"f1": float(scores.mean())}
+            if average == "weighted":
+                support = tp + fn
+                return {"f1": float((scores * support).sum() / support.sum())}
+            raise ValueError(f"Invalid F1 average {average!r} for {len(tp)} classes")
+
+        predictions = kwargs["predictions"] if inputs is None else inputs
+        if labels is None:
+            raise TypeError("Legacy F1 expects labels")
         if len(predictions) == 0 or len(labels) == 0:
             return {"f1": 0.0}
 

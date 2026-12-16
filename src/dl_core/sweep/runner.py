@@ -12,14 +12,49 @@ from typing import Any, Dict, List, Tuple
 
 from dl_core import load_builtin_components, load_local_components
 from dl_core.core import EXECUTOR_REGISTRY
+from dl_core.utils.config import (
+    Config,
+    ensure_launchable,
+    load_composed,
+    load_yaml,
+    resolve_config,
+    resolve_value,
+    snapshot_config,
+)
 from dl_core.utils.logging import setup_logging
 from dl_core.utils.sweep_tracker import SweepTracker
 from .config import ConfigBuilder
 from .config.config_utils import deep_get
 from .template import (
+    TemplateError,
     ensure_tracking_experiment_name,
     load_user_sweep,
 )
+
+
+def _validate_run(config: dict) -> None:
+    """Check dispatch settings and preflight training configs without building them."""
+    executor = config.get("executor") or {}
+    if not isinstance(executor, dict):
+        raise ValueError("executor must be a mapping")
+    workers = executor.get("max_workers", 1)
+    if type(workers) is not int or workers < 1:
+        raise ValueError("executor.max_workers must be a positive integer")
+    name = executor.get("name")
+    if name is not None and not isinstance(name, str):
+        raise ValueError("executor.name must be a string")
+    if name and EXECUTOR_REGISTRY.is_registered(name):
+        validate_resources = getattr(EXECUTOR_REGISTRY.get_class(name), "validate_resources", None)
+        if validate_resources is not None:
+            validate_resources(config)
+    if not executor.get("command") and ("models" in config or "dataset" in config):
+        from dl_core.preflight import static_preflight
+        from dl_core.utils.config_validator import ConfigValidator
+
+        validator = ConfigValidator("<sweep>")
+        if not validator.validate(config):
+            raise ValueError("\n".join(validator.errors))
+        static_preflight(config)
 
 
 def generate_all_run_configs(
@@ -35,10 +70,9 @@ def generate_all_run_configs(
     Returns:
         Tuple of ConfigBuilder and list of complete run configurations
     """
-    # Use ConfigBuilder to generate run configs
     builder = ConfigBuilder(sweep_config)
-    seeds = sweep_config.get("seeds", [base_config.get("seed", 42)])
-    return builder, builder.generate_run_configs(base_config, seeds)
+    configs = builder.generate_run_configs(base_config, preflight=_validate_run)
+    return builder, configs
 
 
 def get_config_output_dir(sweep_config: Dict[str, Any], sweep_id: str) -> Path:
@@ -50,27 +84,21 @@ def get_config_output_dir(sweep_config: Dict[str, Any], sweep_id: str) -> Path:
     return Path("sweep_configs") / sweep_id
 
 
-def _get_preview_columns(builder: ConfigBuilder) -> list[str]:
-    """Return the sweep grid keys that should appear in preview output."""
-    resolved_grid = builder._resolve_preset_references(builder.grid)
-    return list(resolved_grid.keys())
-
-
 def _build_preview_rows(
     builder: ConfigBuilder,
     prepared_configs: List[Tuple[int, Dict[str, Any], str]],
 ) -> list[dict[str, Any]]:
     """Build preview rows from expanded run configs."""
-    preview_columns = _get_preview_columns(builder)
     rows: list[dict[str, Any]] = []
 
     for run_index, run_config, run_name in prepared_configs:
+        run_config = snapshot_config(run_config)
         row: dict[str, Any] = {
             "index": run_index,
             "run_name": run_name,
             "seed": run_config.get("seed"),
         }
-        for column in preview_columns:
+        for column in builder.grid_paths:
             try:
                 row[column] = deep_get(run_config, column)
             except KeyError:
@@ -161,7 +189,7 @@ def _filter_prepared_configs(
     return filtered_configs
 
 
-def main():
+def main() -> int:
     """Main sweep runner entry point."""
     parser = argparse.ArgumentParser(
         description="Generate run configs from a sweep file and execute them.",
@@ -302,32 +330,102 @@ def main():
         print(f"Error: Sweep file not found: {sweep_path}")
         return 1
 
-    sweep_config = load_user_sweep(sweep_path)
+    launch = None
+    sweep_id = f"sweep_v2_{time.time_ns()}"
+    try:
+        sweep_config = load_user_sweep(sweep_path)
+        sweep_config["sweep_file"] = str(sweep_path)
+        sweep_config["_cli_overrides"] = {
+            key: value
+            for key, value in (
+                ("executor.name", args.executor),
+                ("executor.compute_target", args.compute),
+                ("executor.environment_name", args.environment),
+                ("executor.max_workers", args.max_workers),
+            )
+            if value is not None
+        }
+        experiment_name = ensure_tracking_experiment_name(
+            sweep_config, config_path=sweep_path
+        )
+        if is_resume:
+            temp_tracker = SweepTracker(sweep_path, experiment_name, "temp")
+            if not temp_tracker.json_path.exists():
+                print(f"Error: Cannot resume - sweep tracking file not found: {temp_tracker.json_path}")
+                return 1
+            # Tracker writes use atomic replacement. Read a single consistent
+            # snapshot without creating a lock file in preview mode.
+            sweep_data = json.loads(temp_tracker.json_path.read_text(encoding="utf-8"))
+            if not sweep_data:
+                print("Error: Cannot resume - sweep tracking data is empty")
+                return 1
+            original_id = sweep_data.get("sweep_id", "")
+            if original_id.startswith("sweep_v2_"):
+                if not original_id.removeprefix("sweep_v2_").isdigit():
+                    raise ValueError("Invalid original sweep identifier")
+                sweep_id = original_id
+                launch = load_yaml(temp_tracker.json_path.parent / "launch" / f"{original_id}.yaml")
+                names = {
+                    str(index): name
+                    for index, name in launch["sweep"]["_selected_run_names"].items()
+                }
+                if (
+                    names != sweep_data.get("selected_run_names")
+                    or set(names.values()) != set(launch["runs"])
+                ):
+                    raise ValueError("Cannot resume - selected runs differ from the launch snapshot")
+                # Keep the previous safety check for explicit changes to the grid.
+                # Editing a preset or base definition must never change a retry.
+                if sweep_config.get("grid") != launch["sweep"].get("grid"):
+                    base = load_composed(
+                        sweep_config["base_config"],
+                        template_presets=sweep_config.get("preset_configs"),
+                    )
+                    builder, current = generate_all_run_configs(sweep_config, base)
+                    names = {name for _, _, name in builder.prepare_configs(current)}
+                    if set(launch["runs"]) - names:
+                        raise ValueError("Cannot resume - selected run names changed")
+                sweep_config = launch["sweep"]
+                sweep_config["sweep_file"] = str(sweep_path)
+                experiment_name = sweep_data["experiment_name"]
 
-    # Add sweep file path to config for sweep naming
-    sweep_config["sweep_file"] = str(sweep_path)
-    experiment_name = ensure_tracking_experiment_name(
-        sweep_config, config_path=sweep_path
-    )
+        if launch is None:
+            base_config = load_composed(
+                sweep_config["base_config"],
+                template_presets=sweep_config.get("preset_configs"),
+            )
+            builder, all_configs = generate_all_run_configs(sweep_config, base_config)
+            total_runs = len(all_configs)
+            tracking = sweep_config.get("tracking") or {}
+            for field in ("experiment_name", "sweep_name"):
+                template = tracking.get(field)
+                if isinstance(template, str) and "${" in template and all_configs:
+                    names = {resolve_value(config, template) for config in all_configs}
+                    if len(names) != 1 or not isinstance(next(iter(names)), str):
+                        raise ValueError(f"tracking.{field} must be one static name for the sweep")
+                    tracking[field] = names.pop()
+            experiment_name = tracking.get("experiment_name", experiment_name)
+        else:
+            builder = ConfigBuilder({"grid": dict.fromkeys(launch["columns"])})
+            all_configs = []
+            for name, values in launch["runs"].items():
+                run = Config(values)
+                run.sources = launch["sources"][name]
+                if run["runtime"]["name"] != name:
+                    raise ValueError("Launch snapshot and run name disagree")
+                resolved = resolve_config(run)
+                _validate_run(resolved)
+                all_configs.append(resolved)
+            total_runs = sweep_config["_grid_total_runs"]
 
-    # Load base config
-    base_config_path = sweep_config["base_config"]
-    if not Path(base_config_path).exists():
-        print(f"Error: Base config not found: {base_config_path}")
+        if all_configs:
+            config_log_level = (all_configs[0].get("runtime") or {}).get("log_level")
+            if config_log_level:
+                setup_logging(config_log_level)
+                print(f"   Log level: {config_log_level} (from config)")
+    except (KeyError, TypeError, ValueError, OSError, TemplateError, yaml.YAMLError) as error:
+        print(f"Error: {error}")
         return 1
-
-    with open(base_config_path, "r") as f:
-        base_config = yaml.safe_load(f)
-
-    # Update logging level from config if specified
-    config_log_level = base_config.get("runtime", {}).get("log_level")
-    if config_log_level:
-        setup_logging(config_log_level)
-        print(f"   Log level: {config_log_level} (from config)")
-
-    # Generate all run configs and builder
-    builder, all_configs = generate_all_run_configs(sweep_config, base_config)
-    total_runs = len(all_configs)
 
     # Resume policy depends on the expanded executor, including CLI overrides.
     executor_name = args.executor or (
@@ -353,21 +451,6 @@ def main():
     # All resume flags preserve existing tracking and the original selection.
     resume_tracking_context = None
     if is_resume:
-        # Create temporary tracker to check for existing sweep
-        temp_tracker = SweepTracker(sweep_path, experiment_name, "temp")
-
-        if not temp_tracker.json_path.exists():
-            print(
-                f"Error: Cannot resume - sweep tracking file not found: {temp_tracker.json_path}"
-            )
-            return 1
-
-        # Get sweep data to extract tracker context
-        sweep_data = temp_tracker.get_sweep_data()
-        if not sweep_data:
-            print("Error: Cannot resume - sweep tracking data is empty")
-            return 1
-
         # Extract tracking context from existing sweep
         resume_tracking_context = sweep_data.get("tracking_context")
         if resume_tracking_context:
@@ -416,14 +499,16 @@ def main():
             ):
                 print("Error: Cannot resume - tracking file has invalid run names")
                 return 1
-            try:
-                prepared_by_name = {
-                    name: (index, config, name)
-                    for index, config, name in builder.prepare_configs(all_configs)
-                }
-            except ValueError as error:
-                print(f"Error: Cannot resume - {error}")
-                return 1
+            if launch is not None:
+                prepared_by_name = {config["runtime"]["name"]: config for config in all_configs}
+            else:
+                try:
+                    prepared_by_name = {
+                        name: config for _, config, name in builder.prepare_configs(all_configs)
+                    }
+                except ValueError as error:
+                    print(f"Error: Cannot resume - {error}")
+                    return 1
             missing_names = set(selected_names.values()) - set(prepared_by_name)
             if missing_names:
                 print(
@@ -434,13 +519,14 @@ def main():
 
         # Only the original selection may be retried. Missing unselected rows
         # are not pending runs, even though they belong to the full grid.
+        rows = sweep_data.get("runs", {})
         failed_runs = [
-            index for index in temp_tracker.get_failed_runs() if index in selected_set
+            index for index in selected_indices
+            if rows.get(str(index), {}).get("status") == "failed"
         ]
         pending_runs = [
-            index
-            for index in temp_tracker.get_pending_runs(expected_total_runs=total_runs)
-            if index in selected_set
+            index for index in selected_indices
+            if rows.get(str(index), {}).get("status", "pending") == "pending"
         ]
         stopped_runs = [
             int(index) for index, run in sweep_data.get("runs", {}).items()
@@ -486,8 +572,10 @@ def main():
         if prepared_by_name is not None:
             prepared_configs = []
             for index in resume_runs:
-                _, config, name = prepared_by_name[selected_names[str(index)]]
-                config["_sweep_run_index"] = index
+                name = selected_names[str(index)]
+                config = prepared_by_name[name]
+                if launch is None:
+                    config["_sweep_run_index"] = index
                 prepared_configs.append((index, config, name))
             all_configs = [config for _, config, _ in prepared_configs]
         else:
@@ -509,8 +597,6 @@ def main():
         print(f"\n🚀 Sweep: {sweep_path.name}")
         print(f"   Total runs: {total_runs}")
 
-    # Determine sweep identifier for this execution (used for fallbacks)
-    sweep_id = f"sweep_{int(time.time())}"
     if not is_resume or prepared_configs is None:
         try:
             prepared_configs = builder.prepare_configs(all_configs)
@@ -541,6 +627,15 @@ def main():
             print(f"   Exported preview: {export_path}")
         return 0
 
+    if not args.dry_run:
+        try:
+            ensure_launchable(sweep_config)
+            for config in all_configs:
+                ensure_launchable(config)
+        except ValueError as error:
+            print(f"Error: {error}")
+            return 1
+
     if not is_resume:
         tracker_path = SweepTracker(sweep_path, experiment_name, sweep_id).json_path
         if tracker_path.exists() and not args.overwrite:
@@ -568,26 +663,7 @@ def main():
             index: name for index, _, name in prepared_configs
         }
 
-    # Save configurations to disk once (before executors run)
-    config_output_dir = get_config_output_dir(sweep_config, sweep_id)
-    saved_config_descriptors = builder.save_configs(
-        prepared_configs,
-        config_output_dir,
-    )
-    print(f"   Generated configs in: {config_output_dir}")
-
-    # Extract just the paths from the saved config descriptors
-    # Format: List of (run_index, config_path) tuples
-    config_paths = [
-        (run_index, config_path)
-        for run_index, _, config_path in saved_config_descriptors
-    ]
-
     # Use selected-run options with the executor name resolved before filtering.
-    if not all_configs:
-        print("Error: No run configs generated")
-        return 1
-
     run_executor_config = dict(all_configs[0].get("executor") or {})
     if not run_executor_config:
         print("Error: Executor config not found in generated run configurations")
@@ -625,6 +701,29 @@ def main():
     # This ensures the executor receives the full expanded config (e.g., datastore_name)
     # rather than unexpanded preset references
     sweep_config["executor"] = run_executor_config
+
+    config_output_dir = get_config_output_dir(sweep_config, sweep_id)
+    saved = builder.save_configs(prepared_configs, config_output_dir)
+    config_paths = [(index, path) for index, _, path in saved]
+    print(f"   Generated configs in: {config_output_dir}")
+    if args.dry_run:
+        return 0
+
+    if not is_resume:
+        # Executors may inject tracking context into the working YAML files.
+        # Persist the exact selected inputs separately, keyed to this tracker.
+        launch_dir = config_output_dir / "launch"
+        launch_dir.mkdir(parents=True, exist_ok=True)
+        launch = {
+            "columns": list(getattr(builder, "grid_paths", ())),
+            "sweep": snapshot_config(sweep_config),
+            "runs": {name: snapshot_config(config) for _, config, name in prepared_configs},
+            "sources": {
+                name: getattr(config, "sources", {}) for _, config, name in prepared_configs
+            },
+        }
+        with (launch_dir / f"{sweep_id}.yaml").open("x", encoding="utf-8") as stream:
+            yaml.safe_dump(launch, stream, sort_keys=False)
 
     # Instantiate executor with determined config
     executor = EXECUTOR_REGISTRY.get(

@@ -14,6 +14,7 @@ LOCAL_COMPONENT_SUBPACKAGES = (
     "environments",
     "episode_managers",
     "executors",
+    "metric_states",
     "metric_managers",
     "metrics",
     "models",

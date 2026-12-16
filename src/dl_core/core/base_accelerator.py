@@ -7,9 +7,11 @@ Provides unified interface for different compute backends (CPU, single GPU, mult
 import logging
 from abc import ABC, abstractmethod
 from contextlib import nullcontext
+from copy import deepcopy
 from typing import Any, Callable, ContextManager, Dict, Optional, Tuple
 
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 from torch.nn.utils import clip_grad_norm_
 from torch.optim import Optimizer
@@ -84,6 +86,7 @@ class BaseAccelerator(ABC):
 
         # Mixed precision scaler (set to None by default, subclasses initialize if needed)
         self.scaler = None
+        self.optimizer_scalers: dict[str, Any] = {}
 
         # Determine autocast dtype from mixed_precision config
         self._autocast_dtype: Optional[torch.dtype] = self._get_autocast_dtype()
@@ -122,6 +125,22 @@ class BaseAccelerator(ABC):
                 self.accelerator.backward(loss)
         """
         return nullcontext()
+
+    def prepare_loaders(
+        self, dataloaders: dict[str, DataLoader | None]
+    ) -> dict[str, DataLoader | None]:
+        """Partition data before deriving the training plan."""
+        return dataloaders
+
+    def prepare_components(
+        self,
+        models: dict[str, nn.Module],
+        optimizers: dict[str, Optimizer],
+        criterions: dict[str, Any] | None = None,
+        schedulers: dict[str, Any] | None = None,
+    ) -> tuple[dict, dict, dict, dict]:
+        """Prepare components without rebuilding already partitioned loaders."""
+        return self.prepare(models, optimizers, criterions, schedulers)[:4]
 
     @abstractmethod
     def prepare(
@@ -220,8 +239,12 @@ class BaseAccelerator(ABC):
             if self.max_grad_norm is not None:
                 self.clip_gradients(model)
             if self.scaler is not None:
+                old_scale = self.scaler.get_scale() if hasattr(self.scaler, "get_scale") else None
                 self.scaler.step(optimizer)
                 self.scaler.update()
+                if old_scale is not None and self.scaler.get_scale() < old_scale:
+                    optimizer.zero_grad()
+                    return False
             else:
                 optimizer.step()
 
@@ -230,6 +253,81 @@ class BaseAccelerator(ABC):
             return True
 
         return False
+
+    def prepare_scalers(self, optimizers: dict[str, Optimizer]) -> None:
+        """Keep the loss scale constant for each independent pending window."""
+        self.optimizer_scalers = {
+            name: deepcopy(self.scaler) for name in optimizers if self.scaler is not None
+        }
+
+    def apply_gradients(
+        self,
+        name: str,
+        optimizer: Optimizer,
+        parameters: list[nn.Parameter],
+        weight: float,
+        max_grad_norm: float | None,
+        *,
+        synchronize: bool,
+    ) -> bool:
+        """Finish one weighted window, including a partial DDP window."""
+        if self.use_distributed and dist.is_initialized():
+            from dl_core.diagnostics.distributed import collective_site
+
+            with collective_site(f"gradient/{name}"):
+                # Native DDP averages gradients. Match that normalization even
+                # when no final forward was available to trigger its reduction.
+                total = torch.tensor(weight, dtype=torch.float64, device=self.get_device())
+                dist.all_reduce(total)
+                world = dist.get_world_size()
+                weight = total.item() / world
+                if synchronize:
+                    present = torch.tensor(
+                        [p.grad is not None for p in parameters],
+                        dtype=torch.int32,
+                        device=self.get_device(),
+                    )
+                    dist.all_reduce(present)
+                    for param, active in zip(parameters, present.tolist()):
+                        if not active:
+                            continue
+                        if param.grad is None:
+                            param.grad = torch.zeros_like(param)
+                        dist.all_reduce(param.grad)
+                        param.grad.div_(world)
+
+        if not any(p.grad is not None for p in parameters):
+            raise RuntimeError(f"Loss produced no gradients for optimizer {name!r}")
+
+        scaler = self.optimizer_scalers.get(name)
+        if scaler is not None:
+            scaler.unscale_(optimizer)
+        if weight != 1:
+            for param in parameters:
+                if param.grad is not None:
+                    param.grad.div_(weight)
+        if weight < 1:
+            # Fractional normalizers can introduce overflow after AMP's check.
+            finite = torch.stack([
+                torch.isfinite(p.grad).all() for p in parameters if p.grad is not None
+            ])
+            if not finite.all():
+                if scaler is not None:
+                    scaler.update(new_scale=scaler.get_scale() * scaler.get_backoff_factor())
+                optimizer.zero_grad(set_to_none=True)
+                return False
+        if max_grad_norm is not None:
+            clip_grad_norm_(parameters, max_grad_norm)
+        if scaler is None:
+            optimizer.step()
+            updated = True
+        else:
+            previous_scale = scaler.get_scale()
+            scaler.step(optimizer)
+            scaler.update()
+            updated = scaler.get_scale() >= previous_scale
+        optimizer.zero_grad(set_to_none=True)
+        return updated
 
     def set_ema_manager(self, ema_manager: Any | None) -> None:
         """
@@ -252,7 +350,7 @@ class BaseAccelerator(ABC):
         self._optimizer_step_handlers.append(handler)
 
     def on_optimizer_step(
-        self, optimizer: Optimizer, model: nn.Module | None = None
+        self, optimizer: Optimizer, model: nn.Module | None = None, *, name: str | None = None
     ) -> None:
         """
         Hook called only when an optimizer step is actually executed.
@@ -261,7 +359,9 @@ class BaseAccelerator(ABC):
             optimizer: Optimizer that just stepped
             model: Model associated with the step
         """
-        if self.ema_manager is not None and hasattr(self.ema_manager, "update"):
+        if name is not None and hasattr(self.ema_manager, "update_for_optimizer"):
+            self.ema_manager.update_for_optimizer(name, optimizer)
+        elif self.ema_manager is not None and hasattr(self.ema_manager, "update"):
             self.ema_manager.update()
 
         for handler in self._optimizer_step_handlers:
@@ -346,30 +446,26 @@ class BaseAccelerator(ABC):
 
         return models
 
-    @abstractmethod
     def get_accelerator_state(self) -> Dict[str, Any]:
-        """
-        Get accelerator-specific state for checkpoint.
+        """Save legacy and per-optimizer loss scales."""
+        state = {}
+        if self.scaler is not None:
+            state["scaler_state_dict"] = self.scaler.state_dict()
+        if self.optimizer_scalers:
+            state["optimizer_scalers"] = {
+                name: scaler.state_dict() for name, scaler in self.optimizer_scalers.items()
+            }
+        return state
 
-        Returns state that needs to be preserved across training runs,
-        such as mixed precision scaler state.
-
-        Returns:
-            Dictionary of accelerator state (empty dict if none)
-        """
-        pass
-
-    @abstractmethod
     def load_accelerator_state(self, state: Dict[str, Any]) -> None:
-        """
-        Load accelerator-specific state from checkpoint.
-
-        Restores state like mixed precision scaler from checkpoint.
-
-        Args:
-            state: Full checkpoint dictionary (may contain accelerator state)
-        """
-        pass
+        """Restore each scaler before any pending gradients can be flushed."""
+        if "scaler_state_dict" in state and self.scaler is not None:
+            self.scaler.load_state_dict(state["scaler_state_dict"])
+        for name, scaler_state in state.get("optimizer_scalers", {}).items():
+            scaler = self.optimizer_scalers[name]
+            scaler.load_state_dict(scaler_state)
+            # A pending window may be flushed before the next backward.
+            scaler.scale(torch.zeros((), device=self.get_device()))
 
     @abstractmethod
     def is_main_process(self) -> bool:

@@ -1,5 +1,7 @@
-"""Epoch-based trainer exports."""
+"""Compatibility import for the shared ordinary training lifecycle."""
 
-from .base_trainer import EpochTrainer
+from .iteration_trainer import Trainer
+
+EpochTrainer = Trainer
 
 __all__ = ["EpochTrainer"]

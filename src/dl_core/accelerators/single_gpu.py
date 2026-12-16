@@ -5,7 +5,7 @@ from typing import Any, ContextManager, Dict, Optional, Tuple
 
 import torch
 import torch.nn as nn
-from torch.cuda.amp import GradScaler
+from torch.amp import GradScaler
 from torch.optim import Optimizer
 from torch.utils.data import DataLoader
 
@@ -76,7 +76,7 @@ class SingleGPUAccelerator(BaseAccelerator):
         # Mixed precision setup
         # Only FP16 requires GradScaler; BF16 does not need it
         if self.mixed_precision == "fp16" and torch.cuda.is_available():
-            self.scaler = GradScaler()
+            self.scaler = GradScaler("cuda")
             self.logger.info("Mixed precision: FP16 with GradScaler")
         elif self.mixed_precision == "bf16" and torch.cuda.is_available():
             self.logger.info("Mixed precision: BF16 (no GradScaler needed)")
@@ -182,17 +182,6 @@ class SingleGPUAccelerator(BaseAccelerator):
     def unwrap_model(self, model: nn.Module) -> nn.Module:
         """Return model as-is (no DDP on single GPU)."""
         return model
-
-    def get_accelerator_state(self) -> Dict[str, Any]:
-        """Return scaler state if using mixed precision."""
-        if self.scaler is not None:
-            return {"scaler_state_dict": self.scaler.state_dict()}
-        return {}
-
-    def load_accelerator_state(self, state: Dict[str, Any]) -> None:
-        """Load scaler state if present."""
-        if "scaler_state_dict" in state and self.scaler is not None:
-            self.scaler.load_state_dict(state["scaler_state_dict"])
 
     def is_main_process(self) -> bool:
         """Always main process for single GPU."""

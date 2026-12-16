@@ -26,6 +26,7 @@ _BUILTIN_COMPONENT_MODULES = (
     "executors",
     "episode_managers",
     "metrics_sources",
+    "metric_states",
     "metric_managers",
     "metrics",
     "optimizers",

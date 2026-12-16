@@ -2,9 +2,10 @@
 
 [Target architecture](training-architecture.md) · [Benchmark protocols and evidence](benchmarks.md)
 
-**Status.** Planned. The task IDs below are repository planning references.
-The exploratory measurements are evidence for design choices. They do not
-complete implementation tasks. No RL trainer changes are in scope.
+**Status.** M1–M6 have source implementations. See the
+[verification matrix](implementation-status.md) for results, limitations
+and open release gates. Task IDs are stable repository references. RL
+trainers remain outside the scope of these milestones.
 
 ## How to deliver this work
 
@@ -25,9 +26,8 @@ may change without splitting one-off operations into extra services.
 4. Prove synchronous recovery before overlapping writes. Move the researcher
    workflow forward as soon as the public interfaces it uses are tested.
    Companion work can begin with structured extension points.
-5. Use the repository's Jira hierarchy when starting substantial implementation.
-   Map work items to these IDs. Attach test results, benchmark artifacts and
-   relevant migration notes to each change. Keep changes scoped to one package.
+5. Map test results, benchmark artifacts and relevant migration notes to the
+   task IDs in this file. Keep changes scoped to one package.
 
 ```mermaid
 flowchart TD

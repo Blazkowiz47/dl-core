@@ -1,11 +1,12 @@
 """Early stopping callback for stopping training based on monitored metrics."""
 
-import math
+from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
-from dl_core.core.base_callback import Callback
+from dl_core.core.base_callback import Callback, MONITOR_FIELDS
 from dl_core.core.config_metadata import config_field
 from dl_core.core.registry import register_callback
+from dl_core.execution.monitoring import MetricMonitor, MetricResult
 
 
 @register_callback("early_stopping")
@@ -40,7 +41,8 @@ class EarlyStoppingCallback(Callback):
                 target_value: 0.01
     """
 
-    CONFIG_FIELDS = Callback.CONFIG_FIELDS + [
+    requires_all_ranks = True
+    CONFIG_FIELDS = Callback.CONFIG_FIELDS + MONITOR_FIELDS + [
         config_field(
             "monitor",
             "str | None",
@@ -58,12 +60,6 @@ class EarlyStoppingCallback(Callback):
             "int",
             "Number of reporting checks without improvement to tolerate.",
             default=10,
-        ),
-        config_field(
-            "min_delta",
-            "float",
-            "Minimum change required to count as an improvement.",
-            default=0.0,
         ),
         config_field(
             "target_value",
@@ -102,8 +98,8 @@ class EarlyStoppingCallback(Callback):
         stop_condition: str = "any",
         enabled: bool = True,
         min_delta: float = 0.0,
-        **kwargs,
-    ):
+        **kwargs: Any,
+    ) -> None:
         """
         Initialize early stopping callback.
 
@@ -139,49 +135,40 @@ class EarlyStoppingCallback(Callback):
                 }
             ]
 
+        if not metrics or stop_condition not in ("any", "all"):
+            raise ValueError("Early stopping requires metrics and stop_condition 'any' or 'all'")
+        if type(patience) is not int or patience < 0:
+            raise ValueError("patience must be a non-negative integer")
         self.metrics_config = metrics
+        self.monitors: dict[str, MetricMonitor] = {}
+        self.stop_reason: str | None = None
+        self._ready: dict[str, str] = {}
+        defaults = {**kwargs, "min_delta": min_delta}
+        for metric in metrics:
+            key = metric["monitor"]
+            if key in self.monitors:
+                raise ValueError(f"Duplicate early stopping monitor {key!r}")
+            options = {**defaults, **metric}
+            self.monitors[key] = MetricMonitor(
+                key,
+                metric.get("mode", "min"),
+                **{field["name"]: options[field["name"]] for field in MONITOR_FIELDS
+                   if field["name"] in options},
+            )
 
-        # Initialize tracking for each metric
-        self.metric_states = {}
-        for metric_cfg in self.metrics_config:
-            monitor_key = metric_cfg["monitor"]
-            mode = metric_cfg.get("mode", "min")
-
-            if mode not in ["min", "max"]:
-                raise ValueError(f"Mode must be 'min' or 'max', got {mode}")
-
-            self.metric_states[monitor_key] = {
-                "mode": mode,
-                "target_value": metric_cfg.get("target_value"),
-                "target_mode": metric_cfg.get("target_mode", "less_equal"),
-                "best_value": None,
-                "wait": 0,
-                "target_reached": False,
+    @property
+    def metric_states(self) -> dict[str, dict[str, Any]]:
+        """Return an independent copy of each monitor and its target state."""
+        states = {}
+        for metric in self.metrics_config:
+            key = metric["monitor"]
+            states[key] = {
+                **self.monitors[key].state_dict(),
+                "target_value": metric.get("target_value"),
+                "target_mode": metric.get("target_mode", "less_equal"),
+                "target_reached": self._ready.get(key) == "target_reached",
             }
-
-        if enabled:
-            if len(self.metrics_config) == 1:
-                metric = self.metrics_config[0]
-                self.logger.info(
-                    f"EarlyStoppingCallback enabled: monitoring '{metric['monitor']}' "
-                    f"with patience {self.patience}"
-                )
-                if metric.get("target_value") is not None:
-                    self.logger.info(
-                        f"  Target: {metric['target_mode']} {metric['target_value']}"
-                    )
-            else:
-                self.logger.info(
-                    f"EarlyStoppingCallback enabled: monitoring {len(self.metrics_config)} metrics "
-                    f"with stop_condition='{self.stop_condition}', patience={self.patience}"
-                )
-                for metric in self.metrics_config:
-                    msg = f"  - {metric['monitor']} ({metric.get('mode', 'min')})"
-                    if metric.get("target_value") is not None:
-                        msg += f" target: {metric.get('target_mode', 'less_equal')} {metric['target_value']}"
-                    self.logger.info(msg)
-        else:
-            self.logger.info("EarlyStoppingCallback is disabled")
+        return states
 
     def _check_target_reached(
         self, current_value: float, target_value: float, target_mode: str
@@ -200,129 +187,93 @@ class EarlyStoppingCallback(Callback):
         else:
             raise ValueError(f"Unknown target_mode: {target_mode}")
 
+    def on_snapshot(
+        self,
+        split: str,
+        index: int,
+        evaluation_id: str | int,
+        results: Mapping[str, MetricResult],
+    ) -> None:
+        """Advance only monitors bound to this finalized split."""
+        self.use_snapshots = True
+        if self.enabled:
+            self._observe(split, index, evaluation_id, results)
+
     def on_epoch_end(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """
-        Check if early stopping criteria is met for all monitored metrics.
+        """Support legacy reporting hooks when the trainer has no snapshots."""
+        if not self.use_snapshots and self.enabled and logs and self.is_main_process():
+            self._observe(None, epoch, epoch, logs)
 
-        Note: This callback MUST run on ALL processes in multi-GPU training
-        so that all processes stop training together. Do NOT call super()
-        to avoid rank filtering.
-        """
-        if not self.enabled:
-            return
-
-        if not logs:
-            return
-
-        if not self.is_main_process():
-            return
-
-        # Check each monitored metric
-        metrics_ready_to_stop = []
-
-        for monitor_key, state in self.metric_states.items():
-            resolved_monitor = self.resolve_log_key(logs, monitor_key)
-            if resolved_monitor is None:
+    def _observe(
+        self,
+        split: str | None,
+        index: int,
+        evaluation_id: str | int,
+        results: Mapping[str, Any],
+    ) -> None:
+        reason = None
+        fresh = False
+        for metric in self.metrics_config:
+            key = metric["monitor"]
+            monitor = self.monitors[key]
+            if split is not None and monitor.split != split:
                 continue
-
-            current_value = float(logs[resolved_monitor])
-            if not math.isfinite(current_value):
-                state["wait"] += 1
-                self.logger.warning(
-                    f"Treating non-finite early-stopping metric {monitor_key}: "
-                    f"{current_value} as no improvement "
-                    f"({state['wait']}/{self.patience})"
-                )
-                if state["wait"] >= self.patience:
-                    metrics_ready_to_stop.append(monitor_key)
+            if split is None and self.resolve_log_key(results, key) is None:
                 continue
-            mode = state["mode"]
-            target_value = state["target_value"]
-            target_mode = state["target_mode"]
-
-            # Check if target is reached (highest priority)
-            if target_value is not None and self._check_target_reached(
-                current_value, target_value, target_mode
+            previous_invalid = monitor.invalid_streak
+            value = monitor.update(evaluation_id, results)
+            if monitor.failed:
+                reason = "monitoring_failure"
+            if value is None:
+                if monitor.invalid_streak <= previous_invalid:
+                    continue
+                self._ready.pop(key, None)
+                if split is not None:
+                    continue
+                # Standalone legacy epoch callbacks historically counted NaNs.
+                monitor.wait += 1
+            fresh = True
+            self._ready.pop(key, None)
+            target = metric.get("target_value")
+            if value is not None and target is not None and self._check_target_reached(
+                value, target, metric.get("target_mode", "less_equal")
             ):
-                if not state["target_reached"]:
-                    state["target_reached"] = True
-                    self.logger.info(
-                        f"Target reached for '{monitor_key}': "
-                        f"{current_value:.4f} {target_mode} {target_value}"
-                    )
-                metrics_ready_to_stop.append(monitor_key)
-                continue
+                self._ready[key] = "target_reached"
+            elif monitor.wait > 0 and monitor.wait >= self.patience:
+                self._ready[key] = "convergence"
 
-            # Check for improvement (with min_delta)
-            is_better = False
-            if state["best_value"] is None:
-                is_better = True
-            elif mode == "min":
-                is_better = current_value < (state["best_value"] - self.min_delta)
-            else:  # mode == "max"
-                is_better = current_value > (state["best_value"] + self.min_delta)
-
-            if is_better:
-                state["best_value"] = current_value
-                state["wait"] = 0
-                self.logger.debug(
-                    f"'{monitor_key}' improved to {current_value:.4f}, resetting patience"
-                )
-            else:
-                state["wait"] += 1
-                self.logger.debug(
-                    f"'{monitor_key}' no improvement for {state['wait']}/{self.patience} epochs "
-                    f"(current: {current_value:.4f}, best: {state['best_value']:.4f})"
-                )
-
-                # Check if patience exceeded
-                if state["wait"] >= self.patience:
-                    metrics_ready_to_stop.append(monitor_key)
-
-        # Decide whether to stop based on stop_condition
-        should_stop = False
-        if self.stop_condition == "any" and len(metrics_ready_to_stop) > 0:
-            should_stop = True
-            self.logger.info(
-                f"Early stopping triggered (condition='any'): {metrics_ready_to_stop}"
-            )
-        elif self.stop_condition == "all" and len(metrics_ready_to_stop) == len(
-            self.metric_states
+        if reason is None and fresh and self._ready and (
+            self.stop_condition == "any" or len(self._ready) == len(self.monitors)
         ):
-            should_stop = True
-            self.logger.info(
-                f"Early stopping triggered (condition='all'): all {len(self.metric_states)} metrics met criteria"
-            )
+            reason = "target_reached" if "target_reached" in self._ready.values() else "convergence"
+        if reason is not None:
+            self.stopped_epoch = index
+            self.stop_reason = reason
+            self.trainer.stop_training = True
+            if getattr(self.trainer, "stop_reason", None) != "monitoring_failure":
+                self.trainer.stop_reason = reason
 
-        if should_stop:
-            self.stopped_epoch = epoch
-            # Set stop flag on trainer
-            if hasattr(self.trainer, "stop_training"):
-                self.trainer.stop_training = True
-
-    def get_state(self) -> Dict[str, Any]:
-        """
-        Get early stopping state for checkpoint saving.
-
-        Returns:
-            Dictionary containing metric_states and stopped_epoch
-        """
+    def get_state(self) -> dict[str, Any]:
+        """Serialize per-key progress independently of callback ordering."""
         return {
             "metric_states": self.metric_states,
             "stopped_epoch": self.stopped_epoch,
+            "stop_reason": self.stop_reason,
+            "ready": dict(self._ready),
         }
 
-    def set_state(self, state: Dict[str, Any]) -> None:
-        """
-        Restore early stopping state from checkpoint.
-
-        Args:
-            state: Dictionary containing metric_states and stopped_epoch
-        """
-        if "metric_states" in state:
-            self.metric_states = state["metric_states"]
-            self.logger.info(
-                f"Restored early stopping state for {len(self.metric_states)} metrics"
-            )
-        if "stopped_epoch" in state:
-            self.stopped_epoch = state["stopped_epoch"]
+    def set_state(self, state: dict[str, Any]) -> None:
+        """Restore keyed monitor history, including legacy epoch checkpoints."""
+        states = state["metric_states"]
+        if states.keys() != self.monitors.keys():
+            raise ValueError("Early stopping monitor keys do not match")
+        for key, saved in states.items():
+            monitor = self.monitors[key]
+            if "reference" in saved:
+                monitor.load_state_dict(saved)
+            else:
+                monitor.best_value = monitor.reference = saved["best_value"]
+                monitor.wait = saved["wait"]
+        self.stopped_epoch = state.get("stopped_epoch")
+        self.stop_reason = state.get("stop_reason")
+        self._ready = dict(state.get("ready", {}))

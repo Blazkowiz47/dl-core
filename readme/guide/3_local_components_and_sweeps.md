@@ -4,25 +4,28 @@ The generated repository is set up so local wrappers register automatically.
 
 ## Local Component Defaults
 
-In a scaffolded project named `my-exp`:
+In a scaffolded project named `my-exp`, the trainer and dataset register as
+`my_exp`. The YAML gives each of the following instances its own runtime key.
 
-- dataset name: `my_exp`
-- trainer name: `my_exp`
-- model name: `resnet_example`
+| Component | Instance | Registered type |
+| --- | --- | --- |
+| Model | `classifier` | `resnet_example` |
+| Criterion | `classification` | `project_cross_entropy` |
+| Optimizer | `classifier` | `adamw` |
+| Metric manager | `classification` | `generic` |
 
-The generated dataset is a visible `BaseWrapper` skeleton. The trainer reuses
-`StandardTrainer` component steps with `IterationTrainer`'s batch-counted
-lifecycle, and the project owns its torchvision `ResNetExample` architecture.
-`dl-core add trainer Name` also defaults to `IterationTrainer`; pass
-`--base epochtrainer` to scaffold an epoch-based trainer explicitly.
+Use `uv run dl-core list model` to see registered model types. Access the
+configured model as `self.models["classifier"]` in the trainer. If you change
+an instance key, also update the trainer, optimizer ownership, EMA settings
+and any presets or sweep paths that refer to it.
 
 ## How Registration Works
 
-`dl-core` does two things at runtime:
+`dl-core` loads components in this order.
 
-1. it imports built-in package modules so non-model registries populate
-2. it finds the nearest project root containing `pyproject.toml` and `src/`
-3. it imports `bootstrap.py` plus known component packages under `src/`
+1. Import built-ins and installed runtime extensions.
+2. Find the nearest project root containing `pyproject.toml` and `src/`.
+3. Import `bootstrap.py` plus known component packages under `src/`.
 
 That means your experiment package is loaded automatically when you run
 `dl-run` or `dl-sweep` from inside the experiment repository.
@@ -35,6 +38,9 @@ editing the package structure by hand.
 Example:
 
 ```bash
+uv run dl-core add trainer MyTrainer
+uv run dl-core add metric_state LabelCount
+uv run dl-core add metric error_rate
 uv run dl-core add augmentation Custom1
 uv run dl-core add callback EpochLogger
 uv run dl-core add sampler PassThroughSampler
@@ -56,6 +62,7 @@ Supported component types:
 - `executor`
 - `metric`
 - `metric_manager`
+- `metric_state`
 - `model`
 - `optimizer`
 - `sampler`
@@ -66,6 +73,12 @@ The command creates the right component package on demand under `src/` and
 normalizes the module name for you. Generated components register under the
 normalized name and also keep the original provided name as an alias when it
 differs.
+
+The generated `error_rate` metric reads the finalized classification matrix.
+Try it by setting `metric_managers.classification.metrics` to
+`[accuracy, f1, error_rate]`. It emits `misclassification_rate` as a fraction.
+The separate `LabelCount` example shows how to accumulate a new state.
+A state only contributes when a metric requests one of its outputs.
 
 ## Writing local components
 
@@ -114,7 +127,7 @@ and keep `torchvision` and `torchaudio` compatible with the selected release.
 For dataset scaffolds, the available `--base` values depend on what is
 installed in the current environment:
 
-- plain `dl-core`: `base`, `frame`, `text_sequence`, `adaptive_computation`
+- plain `dl-core`: `base`, `frame`, `text_sequence`, `adaptive_computation`, `tar_shard`
 - with `dl-azure`: adds `azure_compute`, `azure_streaming`,
   `azure_compute_frame`, `azure_streaming_frame`,
   `azure_compute_multiframe`, and `azure_streaming_multiframe`
@@ -128,14 +141,17 @@ by a metadata key such as `label` or `attack` using either `undersample` or
 
 For non-dataset components, `--base` can point at a registered component such
 as `metric_logger`, `standard`, `adamw`, or `cosine`, or a fully qualified
-class path. If you omit `--base`, the scaffold uses the plain base class.
+class path. Use `Trainer` for ordinary training and choose
+the budget in YAML.
 
-The built-in callback `dataset_refresh` can rebuild selected dataloaders at
-epoch boundaries when a dataset needs fresh split sampling:
+The built-in callback `dataset_refresh` can rebuild selected dataloaders as
+a new training data cycle starts.
 
 ```yaml
 callbacks:
   dataset_refresh:
+    type: dataset_refresh
+    trigger: data_cycle
     refresh_frequency: 1
     splits: [train]
 ```
@@ -143,6 +159,7 @@ callbacks:
 The core dataset bases are intended for different data shapes:
 
 - `base`: generic sample-level datasets
+- `tar_shard`: tar archives with grouped sample members
 - `frame`: grouped video-frame datasets
 - `text_sequence`: tokenized text and sequence datasets with padded batching
 - `adaptive_computation`: sample-level datasets with class-stream helpers for
@@ -150,10 +167,10 @@ The core dataset bases are intended for different data shapes:
 
 ## Local Training
 
-For quick dataset, model, or protocol checks, keep one
-`experiments/debug.yaml`. Copy `configs/base.yaml` there once, then edit the
-same file rather than creating a new config for each attempt. Give a real run
-worth keeping its own named config and artifact identity.
+Use the generated `experiments/debug.yaml` for experiments with the data
+reader or computation. It extends `../configs/base.yaml`. After implementing
+the real reader, run the smoke checks and choose a fresh name for the
+configuration you want to keep.
 
 An existing project can preview refreshed generated guidance with
 `uv run dl-init --refresh-agents --root-dir .`. The command shows a diff and
@@ -161,12 +178,24 @@ asks before replacing `AGENTS.md`; inspect custom and extension notes before
 confirming. It does not regenerate other scaffold files.
 
 ```bash
-uv run dl-run --config configs/base.yaml --validate-only
-cp configs/base.yaml experiments/debug.yaml
-uv run dl-run --config experiments/debug.yaml
+uv run dl-run --config experiments/debug.yaml --validate-only
+uv run dl-smoke --config experiments/debug.yaml --synthetic
+uv run dl-smoke --config experiments/debug.yaml
+cp experiments/debug.yaml experiments/baseline.yaml
+uv run dl-run --config experiments/baseline.yaml
 ```
 
 ## Sweeps
+
+The example sweep varies `optimizers.classifier.lr`. Check the generated
+names and values before dispatch. The builder adds a seed suffix when the
+template omits `${seed}`.
+
+```bash
+uv run dl-sweep experiments/lr_sweep.yaml --preview
+```
+
+To launch the runs, omit the preview flag.
 
 ```bash
 uv run dl-sweep experiments/lr_sweep.yaml
@@ -199,6 +228,6 @@ Generated sweep configs are saved under:
 experiments/<sweep_name>/
 ```
 
-Each generated config gets its own filename, and run naming falls back to that
-config stem unless `runtime.name` overrides it, so artifact directories do not
-collide.
+The template `lr_${optimizers.classifier.lr}` gives `lr_0.001_seed_2025`
+and `lr_0.0001_seed_2025`. Use distinct names for every combination and review
+`sweep_tracking.json` in the generated directory for the run locations.

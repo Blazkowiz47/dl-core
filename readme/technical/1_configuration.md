@@ -4,54 +4,86 @@
 generated experiment repository starts from `configs/base.yaml`, while sweep
 templates build on top of that base config.
 
-## Core Shape
+## Composition and references
 
-The common top-level sections are:
+Keep shared defaults in `configs/base.yaml` and put overrides in
+`experiments/`. For example, in a project called `my-exp` this file
+inherits the dataset, trainer and components from the generated base.
 
-- `seed`
-- `deterministic`
-- `runtime`
-- `experiment`
-- `accelerator`
-- `models`
-- `dataset`
-- `optimizers`
-- optional `ema`
-- `trainer`
-- `criterions`
-- `metric_managers`
-- `callbacks`
+```yaml
+extends: ../configs/base.yaml
+presets: [accelerators.cpu]
 
-Generated sweep runs may also contain `executor` and `tracking`.
-Set `runtime.log_level` to control worker logging. Configured callbacks must
-use registered names and mapping-shaped options; invalid callbacks stop setup.
+variables:
+  batches: 60
+
+dataset:
+  batch_size: 16
+  width: ${dataset.height}
+
+trainer:
+  my_exp:
+    iterations: ${variables.batches}
+    validation_frequency: ${max(1, variables.batches // 3)}
+```
+
+`extends` accepts a path or list of paths relative to the declaring file.
+Each file applies its parents in order, then its selected presets in order,
+then its own fields. Mappings merge recursively. Lists, scalars and explicit
+nulls replace inherited values. In this example, validation falls every 20
+training batches. Keep credentials outside YAML and generated snapshots.
+
+A whole `${...}` reference preserves the value's type. A scalar inside text
+becomes part of a string. Use dotted paths, numeric list indices, parentheses,
+`+ - * / // %` and `min`, `max`, `ceil`, `floor`, `round`, `ceil_div`,
+`exact_div` or `len`. Use spaces around operators to avoid ambiguity with
+hyphenated keys. `exact_div` rejects a remainder. Unquoted `1e-4` is numeric.
+
+| When a value becomes available | Examples |
+| --- | --- |
+| Before dispatch | `seed`, `dataset.classes`, component identities, resources and run name |
+| After accelerator setup | `runtime.world_size`, `runtime.device_type`, `runtime.distributed_mode` |
+| After preparing a suitable training loader | `runtime.steps_per_epoch`, `runtime.train_dataset_size`, `runtime.batch_size_per_device` |
+| With a predictable plan | `runtime.total_iterations`, `runtime.global_batch_size`, `runtime.effective_batch_size`, `runtime.optimizer_steps.classifier` |
+
+Validation reports deferred dependencies. A field must resolve by the time
+its owner needs it. For instance, the loader cannot use its own length to
+choose `dataset.batch_size`. Use a fixed iteration budget if stream length
+is unknown. Supply an explicit scheduler horizon when custom Python steps
+make the update count unpredictable. Planned counts can differ from actual
+updates after overflow or early stopping.
 
 ## Models
 
-`models` is a mapping where the key is the registry name and the value is the
-parameter block. Component names must match a registered name exactly.
-
-Generated experiment repos default to a self-contained local
-`resnet_example` implemented with torchvision:
+Use `dataset.name`, `accelerator.type` and a single registered name under
+`trainer`. Each key in `models`, `criterions`, `optimizers`, `schedulers`,
+`metric_managers` and `callbacks` identifies one instance. Its `type`
+selects a registered implementation. For example, the project model
+`resnet_example` is available at `self.models["classifier"]`.
 
 ```yaml
 models:
-  resnet_example:
+  classifier:
+    type: resnet_example
     variant: resnet18
     pretrained: false
     num_classes: 2
+
+criterions:
+  classification:
+    type: project_cross_entropy
 ```
+
+Use `type: crossentropy` to select the built-in multi-logit criterion.
+Keep the semantic class count consistent with ordered `dataset.classes`.
+A binary classifier may instead emit a single logit when the objective and
+metric preparation support it. In that case `output_dim: 1` describes the
+head width and `num_classes: 2` still describes the labels.
 
 ## Dataset
 
-The built-in standard dataset uses:
-
-- `dataset.name`
-- `dataset.classes`
-- `dataset.rdir`
-- `dataset.augmentation`
-
-Example:
+The generated project selects a local `BaseWrapper` subclass. The class
+defines the layout, reading and transformation of real samples.
 
 ```yaml
 dataset:
@@ -69,13 +101,49 @@ dataset:
       width: 64
 ```
 
-Notes:
+Changing `rdir` alone is insufficient for a new scaffold. Implement the
+reader in `src/datasets/my_exp.py`. Use `dl-smoke --synthetic` for checks
+that can run before that work.
 
-- `rdir` is the root directory for the standard dataset path
-- generated repos default to a project-named dataset wrapper that extends the
-  built-in standard dataset
-- if you need dummy or synthetic data, implement it in your local dataset
-  wrapper instead of relying on the built-in standard dataset
+### Data and computation contracts
+
+Declare transformed samples on the wrapper class. For the example dataset,
+set these class attributes using the helpers from `dl_core.contracts`.
+
+```python
+from dl_core.contracts import ClassLabelSpec, ConfigDim, ImageSpec, StringSpec
+
+outputs = {
+    "image": ImageSpec(shape=(3, ConfigDim("height"), ConfigDim("width"))),
+    "label": ClassLabelSpec(),
+    "path": StringSpec(),
+}
+batch_size_key = "image"
+batch_dim = 0
+```
+
+Standard collation adds a batch dimension to image and label tensors.
+The model receives the prepared batch. Declare `inputs` and `outputs` on
+the model and criterion. A tuple of keys such as `("logits", "label")`
+checks structure. A mapping to specs can also constrain dtype, rank, shape,
+device and bounds. Value scans may be sampled. Use `TensorSpec(shape=())`
+for a scalar tensor. Only inputs may use `TensorInput()` to accept a tensor
+directly. Return dictionaries even for one result.
+
+Bind a named dimension with `Dim("B")` and reuse it across inputs and
+outputs of one invocation. Use `BatchDim()` for the logical sample count
+and `ConfigDim("height")` for a component setting. A derived dimension
+such as `2 * Dim("B")` requires a known source for `B`. For two views per
+sample, select a batch field counting samples, or override the wrapper's
+`get_batch_size(batch)` so two views of 32 samples still count as 32.
+
+Synthetic generation needs concrete shapes, dtypes and bounds for labels or
+tokens. For coupled fields, define a class method
+`generate_synthetic_sample(cls, config, *, index, generator)` returning one
+transformed sample. Use the supplied generator for randomness. Custom
+collation requires a real-data check. See the [entry points](2_entry_points.md#dl-smoke).
+
+### Tar shards
 
 WebDataset-backed tar wrappers declare shard paths and required grouped members:
 
@@ -105,7 +173,7 @@ dataset:
 Install this optional path with `deep-learning-core[webdataset]`. WebDataset
 groups members by sample key, shuffles shards and samples with bounded buffers,
 and splits shards with `split_by_node` and `split_by_worker`. Training can use a
-resampled stream with `IterationTrainer`; validation and test should normally
+resampled stream with an iteration budget. Validation and test should normally
 remain finite. `shard_shuffle`, `sample_shuffle`, `sample_shuffle_initial`,
 `resampled`, and `empty_check` may be scalars or split-specific mappings.
 `empty_check` defaults to `false`, allowing a rank or worker with no assigned
@@ -117,15 +185,12 @@ wrapper handles them.
 `mix_longest` controls whether a finite weighted mix continues after one source
 is exhausted and defaults to `true` for non-resampled streams.
 
-`EpochTrainer` supports finite iterable training loaders by stopping every rank
-before the first unmatched batch. It finalizes a partial gradient-accumulation
-window on the last shared batch; valid tail samples on longer ranks are not
-trained on. Use `IterationTrainer` for infinite or resampled training streams.
-Validation/test do not use that shortest-rank cutoff: each rank evaluates all
-its valid samples, and globally empty splits raise. For uneven evaluation, use
-the metric manager's default `gather` mode rather than `average`. Custom model
-forwards and batch callbacks must avoid their own per-batch distributed
-collectives in evaluation.
+Use an iteration budget for unbounded streams, or specify `steps_per_epoch`
+to give them a cycle boundary. A shorter training rank may replay its
+selection until all ranks have finished a pass. Evaluation uses the available
+samples without training replay. Keep evaluation forwards and batch callbacks
+free of per-batch collectives when ranks can have different batch counts.
+A globally empty evaluation cannot produce metrics.
 
 `dataset.shards` and `shard_patterns` are default conveniences. A project
 wrapper can instead override `build_shard_sources(split)` and return entries
@@ -257,175 +322,266 @@ accelerator:
   max_grad_norm: 1.0
 ```
 
-The standard trainer accumulates gradients across the configured number of
-microbatches, clips once immediately before a real optimizer update, and steps
-its scheduler only when that optimizer update occurs. FP16 gradients are
-unscaled before clipping. A shorter final accumulation window is averaged over
-the microbatches it actually contains and is not discarded.
+With a uniform batch size, nominal global size is the per-device size times
+the world size. Multiply by the accumulation target for nominal effective
+size. The actual final batch or accumulation window can be shorter.
 
 ## Optimizer
 
-The default path uses a single flat optimizer config:
-
 ```yaml
 optimizers:
-  name: adamw
-  lr: 0.0001
-  weight_decay: 0.01
+  classifier:
+    type: adamw
+    models: [classifier]
+    lr: 0.0001
+    weight_decay: 0.01
+
+schedulers:
+  decay:
+    type: cosine
+    optimizer: classifier
+    interval: optimizer_step
+    T_max: 50
 ```
+
+Name parameter owners in `models` and, for trainable objectives, `criterions`.
+Alternatively provide `param_groups`, each with its own owner lists and
+options. Keep ownership disjoint. Each optimizer may override
+`gradient_accumulation_steps` and `max_grad_norm` from the accelerator.
+
+The default route uses the criterion's `normalization_weight(inputs)`
+when available. Otherwise a mean loss is weighted by logical batch size.
+In a custom step, use `self.backward(loss, weight=...)` to supply another
+positive denominator, such as the number of valid tokens.
+A call to `self.optimizer_step("classifier")` returns true only on a real
+update. Gradients are normalized and clipped at update time. Accumulation
+and skipped updates do not advance an update-driven scheduler.
+
+Each scheduler binds to an explicit optimizer, a matching instance name
+or the sole optimizer. The default `interval` is `optimizer_step`. Other
+choices are `iteration`, `epoch`, `validation` with a `monitor`, and
+`manual`. Avoid a second scheduler step in project code.
 
 ## EMA
 
-EMA is optional and disabled by default. When enabled, it targets runtime model
-keys, not the outer YAML keys under `models`.
-
-With the standard trainer, the single prepared model is exposed as `main`, so
-the commented scaffold example uses:
+EMA is optional. Use model instance keys when selecting weights to track.
 
 ```yaml
 ema:
   enabled: true
   decay: 0.9999
   eval_with_ema: true
-  models: [main]
+  save_in_checkpoint: true
+  models: [classifier]
 ```
 
-Checkpoint behavior when `save_in_checkpoint: true`:
-
-- `models_state_dict` keeps the normal training weights
-- `ema_state_dict` keeps EMA resume metadata and shadow parameters
-- `ema_models_state_dict` keeps a full drop-in model state dict with EMA
-  parameters and the original buffers preserved
-
-That lets trainer-managed evaluation use EMA during `validation_epoch()` and
-`test_epoch()`, while standalone evaluator code can directly load
-`checkpoint["ema_models_state_dict"]["main"]` when it wants EMA weights.
+Metric-selected weights use the evaluated parameters in
+`models_state_dict["classifier"]`. Legacy full exports with EMA saving
+enabled also have `ema_state_dict` and `ema_models_state_dict`. Recovery
+captures EMA state separately. See [recovery](#recovery-and-artifacts).
 
 ## Trainer
 
-Generated repos default to a project-named trainer wrapper:
+Use `Trainer` for ordinary training. The built-in `standard` trainer uses
+the default single-model, single-criterion, single-optimizer route. The
+generated project trainer spells out the steps. Override `forward_step`
+to route multiple models or compose objectives. Use `train_step` to order
+optimizer updates. See the [migration example](../guide/4_migrating_training.md).
 
 ```yaml
 trainer:
   my_exp:
     iterations: 100
+    log_frequency: 10
+    validation_frequency: {every: 5, unit: optimizer_steps, optimizer: classifier}
+    test_frequency: 0
+    checkpoint_frequency: 20
 ```
 
-That wrapper reuses the config-backed component steps from `StandardTrainer`
-with the `IterationTrainer` lifecycle. One iteration consumes one training
-batch per rank. Gradient accumulation does not rescale the configured budget.
-`dl-core add trainer Name` also defaults to `IterationTrainer`; use
-`--base epochtrainer` to request an epoch-based scaffold.
+Choose exactly one positive integer budget. When replacing an inherited
+budget, clear its old field, for example `iterations: null` alongside
+`epochs: 3`.
 
-When a training step returns a tensor under `probabilities_tensor` or
-`probabilities`, the base trainer records class-neutral diagnostics:
-`prob_entropy_mean`, `prob_confidence_mean`, and `prob_margin_mean` when two or
-more class probabilities are available. A single-column sigmoid probability is
-treated as a binary distribution for these diagnostics. If the batch also
-contains valid integer labels, it records `prob_true_class_mean`. These metrics
-do not depend on project-specific class names.
+| Budget | Counts |
+| --- | --- |
+| `iterations` | Completed training batches per rank, including replay |
+| `epochs` | Completed shared training cycles |
+| `optimizer_steps` | Successful updates of the sole optimizer or the named `reference_optimizer` |
 
-Checkpoint aliases such as `latest.pth` and `best.pth` are replaced atomically
-after the new payload is fully written. Automatic local resume validates a
-checkpoint before selecting it and falls back from an unreadable `latest.pth`
-to the next loadable numbered checkpoint. An explicitly requested checkpoint
-is strict: if it cannot be loaded, the run fails instead of silently restarting
-from the beginning. Resume restores model, optimizer, scheduler, criterion,
-accelerator, callback, and trainer progress state when those entries are
-present.
-Automatic local resume selects the first run directory with checkpoint
-artifacts: the flat run directory, an experiment-grouped directory, or a
-standalone `artifacts/sweeps/<config_stem>/<run_name>/` directory. It keeps
-writing checkpoints and final artifacts into that selected directory. A
-`.yml` standalone config also recognizes its filename-with-extension layout.
-For sweeps, `.yml` files use their stem as the artifact group name; automatic
-resume also checks existing extension-named sweep directories.
+For an optimizer budget, `max_skipped_updates` and
+`max_iterations_without_update` guard against stalled progress.
+Accumulation can span cycles. At the budget limit `final_accumulation: flush`
+finishes partial windows, excluding extra updates to a reference optimizer.
+Choose `drop` to discard remaining contributions.
 
-After successful training, the trainer lifecycle calls `select_checkpoint()` and
-passes that path to `post_training(checkpoint_path)`. The default selector
-returns final `best.pth` when the checkpoint callback created it, falls back to
-final `latest.pth`, and otherwise returns `None`. Override `select_checkpoint()`
-for custom single- or multi-metric model selection, and override
-`post_training()` for completed-run evaluation or export work.
+### Scheduling and callbacks
 
-The generated trainer already uses the `IterationTrainer` lifecycle. The same
-iteration budget works for finite loaders and streaming or cyclic training:
+Integer frequencies count iterations, even with an epoch budget. Use
+`unit` to select `iterations`, `epochs`, `optimizer_steps`, `validations`,
+`tests` or `samples`. Name the optimizer for multi-optimizer schedules.
+The first threshold is `start` or `every`. The optional `end` is inclusive.
+Use a list to combine intervals. Coincident requests for the same operation
+coalesce. Recursive evaluation schedules are invalid.
 
-```yaml
-trainer:
-  my_streaming_exp:
-    iterations: 100000
-    log_frequency: 1000
-    validation_frequency: 5000
-    test_frequency: 10000
-    checkpoint_frequency: 5000
-```
+For validation, test and recovery, `null` disables the operation, `0` requests
+the final scheduled call only, and positive intervals include a final call
+unless `at_end: false`. Use `skip_baseline_eval: true` to omit the initial test.
+Disable or retarget monitors if you disable their evaluation split.
 
-One iteration consumes one training batch on every distributed rank. A zero
-validation, test, or checkpoint frequency means final-only. Finite loaders are
-cycled and their cycle/cursor state is checkpointed; infinite loaders continue
-without requiring a length. WebDataset-backed loaders split shards between
-ranks and workers before reading samples; a resampled training stream keeps
-every rank available for the configured iteration budget.
-
-Finite iteration loaders share a cycle across ranks. Once a shorter rank
-exhausts, it replays its existing selection until every rank completes a pass.
-All ranks then advance together before the next forward pass. Replays count
-toward `iterations`; estimated loader lengths do not define the boundary. A
-rank with no valid training batches fails rather than replaying indefinitely.
-Empty collated results are skipped before counting a batch.
-
-To rebuild a selection at each cycle, use the existing refresh callback:
+The callback key is its stable state ID. Callbacks run in configuration
+order. An optional `frequency` triggers `on_scheduled(self, event)` in
+addition to lifecycle hooks. Periodic callbacks default to no extra final
+call. Keep collective work on `all_ranks`. Use `main_rank` for a single
+writer or `per_rank` for independent local outputs.
 
 ```yaml
 callbacks:
-  dataset_refresh:
+  refresh_train:
+    type: dataset_refresh
     trigger: data_cycle
     refresh_frequency: 1
     splits: [train]
+  select_accuracy:
+    type: checkpoint
+    monitor: validation/accuracy
+    mode: max
+    save_best_only: true
 ```
 
-`trigger` defaults to `epoch`. For `data_cycle`, use a trainer that emits cycle
-events, such as `IterationTrainer`. `refresh_frequency` counts cycles and can
-retain a selection across several passes. On resume, the callback rebuilds the
-last scheduled selection before restoring the cursor, including any replay.
-Validation and test remain unchanged unless included in `splits`.
+Use `on_data_cycle_start(cycle, logs)` and `on_data_cycle_end(cycle, logs)`
+for data selection. The latter reports whether the cycle completed.
+`TarShardWrapper.refresh_dataset(split)` invalidates source selection and
+progress. Storage adapters own downloaded files. A wrapper can use
+`current_epoch` to rotate its shard selection in `build_shard_sources(split)`.
 
-`TarShardWrapper.refresh_dataset(split)` invalidates resolved sources, sampled
-sources, and shard progress; it leaves downloaded files to the storage adapter.
-A concrete wrapper's `build_shard_sources(split)` uses `current_epoch` as the
-iteration data-cycle number to choose its shards. A frozen selector returns
-the same IDs; a bounded selector rotates only within its own fixed pool.
-Both streaming and indexed readers use this selection contract.
+## Metrics
 
-Cycle callbacks run on every rank in config order. Use
-`on_data_cycle_start(cycle, logs)` to prepare data before `dataset_refresh` or
-inspect its rebuilt loader after it. The new prepared sampler is seeded with
-the cycle before iteration begins. Workers finish before their retired dataset
-can release cached files. `on_data_cycle_end(cycle, logs)` reports
-`completed: true` on exhaustion and `completed: false` when training ends
-within a cycle. A cycle can end during gradient accumulation; refresh does
-not zero gradients or reset the optimizer. Checkpoint/reporting work still
-waits for the existing optimizer boundary.
+```yaml
+metric_managers:
+  classification:
+    type: generic
+    metrics: [accuracy, f1, auroc]
+```
 
-Iteration checkpoints include the world size and wrapper state returned by
-`get_data_cycle_state()`. Implement `restore_data_cycle_state(state)` for a
-stateful candidate pool, alongside deterministic shard selection. The state
-must be serializable, shared across ranks, and contain no credentials or open
-resources. Tar wrappers provide an unsigned logical source snapshot by default;
-they validate it on resume rather than restoring a project-specific pool.
-Changed sources or world size raise before training. Exact sample order also
-depends on unchanged seeds, reader settings, and deterministic transforms.
+The generic manager consumes batch labels and step predictions. Keep
+`logits` or `probabilities` in step outputs. A `shared` mapping can bind
+custom fields, for example `labels: batch.target`. Metrics consume finalized
+state. A custom metric declares bindings, named outputs and
+`compute(self, inputs)` returning a dictionary. Keep training, validation
+and test observations separate.
 
-With gradient accumulation, iteration checkpoints are deferred until the
-current accumulation window has produced an optimizer step. This prevents a
-resume point from silently dropping gradients held only in memory.
-Logging, validation, and testing requested mid-window run at that same safe
-boundary. The trainer completes a final partial window before reporting or
-saving its final state.
+Accuracy and F1 can share the classification matrix. F1 defaults to
+binary positive-class scoring with two classes and macro averaging with
+more. Exact AUROC retains scores and labels for synchronization. For a
+binary task, `metrics: {auroc: {bins: 100}}` opts into a histogram
+approximation. Record the bin count when comparing results.
 
-There is no generic `BaseTrainer` export. Import `EpochTrainer`,
-`IterationTrainer`, or `RLTrainer` explicitly according to the lifecycle.
+Generic classification scores use fractions in [0, 1]. Single-class AUROC
+is undefined. A valid sibling metric such as accuracy remains useful.
+Monitors observe evaluation IDs once and keep independent state for
+checkpoint selection, stopping and scheduling. An invalid observation
+cannot improve the best value or count as a valid non-improvement.
+
+A callback can consume the finalized snapshot in
+`on_snapshot(self, split, index, evaluation_id, results)`. Each
+`MetricResult` carries a value, status, count, reason and evaluation
+identity. Check `VALID` before comparing values. `UNDEFINED`, `SKIPPED`
+and `NON_FINITE` lack a usable scalar. Investigate `ERROR` as a failure.
+
+For early stopping, choose `mode: min` or `mode: max`. Set `min_delta` in
+the metric's own units. A new best observation may be too small a change
+to reset patience. With several `metrics`, use `stop_condition: any` or
+`all`. An optional `invalid_limit` distinguishes a persistently invalid
+monitor from convergence.
+
+Use `min_count` for the minimum sample count per observation and
+`min_observations` for the number of valid observations before comparison.
+When `relative_delta` and `min_delta` are both set, the larger threshold
+applies. Optional `smoothing` weights the newest observation. Checkpoint
+selection, early stopping and metric-driven schedulers maintain independent
+monitor state.
+
+## Recovery and artifacts
+
+The trainer's `checkpoint_frequency` requests recovery independently of
+a callback's metric-selected weights. Top-level settings can control
+retention and the delay while waiting for a clean accumulation boundary.
+
+```yaml
+recovery:
+  keep_last: 2
+  max_delay_iterations: 4
+  max_delay_seconds: 10
+```
+
+Keep at least two generations. Asynchronous writes default on for CPU and
+require opt-in with `recovery.asynchronous: true` for CUDA. A request may
+include pending gradients. Only a committed generation can support a
+restart. Work after the last commit can be lost.
+
+On the first `SIGTERM` with an active recovery manager, the worker requests
+urgent capture at the next coordinated iteration boundary. The signal handler
+performs no storage or distributed operations on that path. A repeated
+`SIGTERM`, `SIGINT` or termination before recovery is available can interrupt
+immediately. An integration can install its own deadline-aware handler.
+Verify the grace period against actual publication time on the target storage.
+
+Use a fresh name for an independent run. Under the default output root,
+look in `artifacts/runs/<name>/` or `artifacts/sweeps/<sweep>/<name>/`.
+
+| Relative path | Purpose |
+| --- | --- |
+| `config.yaml` | Sanitized source declaration |
+| `launch_config.yaml`, `resolved_config.yaml`, `config_sources.json` | Launch inputs, effective settings and provenance |
+| `final/run_info.json`, `final/metrics/{summary,history}.json` | Analysis and tracking |
+| `final/checkpoints/best.pth` | Selected weights from the first enabled checkpoint callback |
+| `final/checkpoints/latest.json` | Recovery pointer |
+| `final/checkpoints/recovery_<id>/` | Manifest, shared payload and rank payloads |
+| `diagnostics/attempt_<id>/` | Attempt-specific diagnostics when recorded |
+
+Additional checkpoint callbacks use `best_<callback_id>.pth`.
+`post_training(checkpoint_path)` receives the result of `select_checkpoint()`.
+The default looks for `best.pth`, then a legacy `latest.pth`. Handle
+`None` when neither exists, or override selection for your own export.
+
+For an explicit restart, set `trainer.<name>.continue_model` to the
+`latest.json` pointer or a published `manifest.json` from the same run.
+Keep the full generation together. Check the [strict recovery requirements](../guide/4_migrating_training.md#recovery-and-rollback)
+before relying on continuation.
+
+With top-level `auto_resume_local: true`, ordinary `Trainer` looks for
+published recovery state. A legacy `.pth` file alone cannot restore that
+state. To initialize a new run from selected weights, use the
+[warm-start example](../guide/4_migrating_training.md#recovery-and-rollback).
+
+On a shared local filesystem, publication uses a lock and atomic pointer
+replacement. Preserve `previous.json` and the previous generation for
+fallback. Check remote storage behavior with the corresponding integration.
+
+## Diagnostics and profiling
+
+Ordinary runs record events by attempt and global rank by default.
+`diagnostics: false` disables both recording and profiling. To keep the
+recorder while disabling profiling, set `diagnostics.profile: false`.
+
+```yaml
+diagnostics:
+  policy: adaptive
+  profile:
+    mode: adaptive
+    initial_steps: 3
+    interval: 100
+    jitter: 0.2
+```
+
+Adaptive recording can drop routine events under pressure. Inspect reported
+gaps. The `blocking` recorder policy can slow training. Adaptive profiling
+samples the first steps in each phase, new routes and periodic steps.
+`mode: detailed` increases coverage and overhead. Review `execution_graph.html`,
+`execution_graph.json` and `performance.json` in the diagnostics tree.
+Samples establish observed routes only. Host timings include submission
+time for asynchronous work. Set `diagnostics.profile.cuda: true`
+to sample CUDA timings on supported hardware. See [offline reports](2_entry_points.md#diagnostics-for-one-training-attempt).
 
 ## Reproducibility
 
@@ -439,37 +595,6 @@ deterministic: true
 `seed` drives trainer setup, deterministic dataset splitting, epoch-specific
 DataLoader generators, and any seed values injected into downstream configs.
 `deterministic` controls PyTorch deterministic mode during trainer setup.
-
-## Name Key Rules
-
-`name` is only needed in sections where the config uses the flat single-item
-shape and the loader needs an explicit selector inside the section itself.
-
-Keep `name` in:
-
-- `dataset.name`
-- `optimizers.name`
-- `schedulers.name`
-
-Do not repeat `name` inside keyed mappings where the outer key already selects
-the registered component:
-
-```yaml
-models:
-  resnet_example:
-    variant: resnet18
-
-trainer:
-  my_exp:
-    iterations: 100
-
-criterions:
-  crossentropy:
-
-metric_managers:
-  standard:
-    num_classes: 2
-```
 
 ## Runtime
 

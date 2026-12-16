@@ -13,14 +13,17 @@ import logging
 import os
 import signal
 import sys
-import yaml
 from pathlib import Path
+from typing import Any
 
 import torch.distributed as dist
 import torch.multiprocessing as mp
 
 from dl_core import load_builtin_components, load_local_components
-from dl_core.core import EpochTrainer, IterationTrainer, RLTrainer, TRAINER_REGISTRY
+from dl_core.core import TRAINER_REGISTRY
+from dl_core.core.components import component_specs
+from dl_core.utils.artifact_manager import load_launch_config
+from dl_core.utils.config import ensure_launchable
 from dl_core.utils.logging import setup_logging
 
 
@@ -44,10 +47,22 @@ def _configure_torch_sharing_strategy(logger: logging.Logger) -> None:
         )
 
 
-def _install_signal_handlers(logger: logging.Logger) -> None:
-    """Convert termination signals into graceful trainer interrupts."""
+def _install_signal_handlers(logger: logging.Logger, trainer: Any) -> None:
+    """Queue preemption on an open recovery manager, escalating a second signal."""
+    requested = False
 
     def _handle_signal(signum: int, _frame: object | None) -> None:
+        nonlocal requested
+        if signum == signal.SIGTERM and not requested:
+            recovery = getattr(trainer, "recovery", None)
+            if recovery is not None and not getattr(recovery, "_closed", False):
+                # The training loop agrees on the stop and captures at its next boundary.
+                requested = True
+                recovery.request(urgent=True)
+                trainer.stop_reason = "preemption"
+                trainer.stop_training = True
+                return
+
         signal_name = signal.Signals(signum).name
         os.environ[_INTERRUPT_ENV_KEY] = signal_name
         logger.warning(
@@ -68,7 +83,7 @@ def _install_signal_handlers(logger: logging.Logger) -> None:
         signal.signal(signum, _handle_signal)
 
 
-def main():
+def main() -> int:
     """Main training function (worker mode)."""
     parser = argparse.ArgumentParser(
         description="Deep Learning Lab - Training Worker",
@@ -84,6 +99,11 @@ def main():
     )
 
     parser.add_argument(
+        "--source-config",
+        help="Original path for local component discovery and legacy resume lookup",
+    )
+
+    parser.add_argument(
         "--log-level",
         type=str,
         default="INFO",
@@ -93,7 +113,8 @@ def main():
 
     args = parser.parse_args()
     load_builtin_components()
-    load_local_components(args.config)
+    source_path = args.source_config or args.config
+    load_local_components(source_path)
 
     # Load config
     config_path = Path(args.config)
@@ -101,28 +122,20 @@ def main():
         print(f"Error: Config file not found: {config_path}")
         return 1
 
-    with open(config_path, "r") as f:
-        config = yaml.safe_load(f)
-    config["_config_path"] = str(config_path)
+    config = load_launch_config(config_path)
+    ensure_launchable(config)
+    config["_config_path"] = source_path
     logger_level = config.get("runtime", {}).get("log_level") or args.log_level
     setup_logging(logger_level)
     logger = logging.getLogger(__name__)
     _configure_torch_sharing_strategy(logger)
-    _install_signal_handlers(logger)
 
-    # Get trainer name from config
-    # Config structure: trainer: { <name>: {...} }
-    trainer_dict = config.get("trainer", {})
-    if isinstance(trainer_dict, dict) and trainer_dict:
-        trainer_name = list(trainer_dict.keys())[0]  # Get first trainer name
-    else:
-        trainer_name = "standard"  # Fallback default
-
-    # Create and run trainer (run() calls setup() then train())
-    trainer: EpochTrainer | IterationTrainer | RLTrainer = TRAINER_REGISTRY.get(
-        trainer_name,
-        config,
-    )
+    trainers = component_specs(config, "trainer")
+    if len(trainers) > 1:
+        raise ValueError("Configure exactly one named trainer")
+    trainer_name, _ = next(iter(trainers.values()), ("standard", {}))
+    trainer = TRAINER_REGISTRY.get(trainer_name, config)
+    _install_signal_handlers(logger, trainer)
     setup_logging(logger_level, trainer.artifact_manager.get_logs_dir() / "train.log")
     try:
         trainer.run()

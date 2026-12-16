@@ -1,11 +1,16 @@
-# Welcome to the `dl-core` Documentation
+# dl-core documentation
 
-This documentation is split into quick references, workflow guides, and
-technical notes. The goal is the same as in the original framework repo, but
-focused on the extracted package and the experiment-repo workflow around it.
+These guides describe the source checkout. The ordinary training changes
+are unreleased and the package version is still 0.1.16. See the
+[package README](../README.md) for setup and the
+[release history](../RELEASES.md) for published behavior.
 
-See the [package README](../README.md) for the current release and its changes.
-Previous versions are recorded in the [release history](../RELEASES.md).
+- **Starting a project?** Follow the [checkout quick start](../README.md#quick-start)
+  to try the generated classification route before connecting real data.
+- **Updating a project?** See [Migrating ordinary training](./guide/4_migrating_training.md)
+  for trainer APIs, component names, units, schedules and recovery limits.
+- **Checking coverage?** See [Implementation status](./design/implementation-status.md)
+  for tested combinations and outstanding validation.
 
 ## Companion Packages
 
@@ -29,12 +34,12 @@ Go here if you want the shortest path to a working setup.
 
 ### 2. [`guide/`](./guide/1_getting_started.md)
 
-Go here if you want a workflow-oriented explanation of how `dl-core` is meant
-to be used from an experiment repository.
+Follow an experiment from scaffold through validation, execution and migration.
 
 - [Getting Started](./guide/1_getting_started.md)
 - [Creating an Experiment Repository](./guide/2_creating_an_experiment_repository.md)
 - [Local Components and Sweeps](./guide/3_local_components_and_sweeps.md)
+- [Migrating ordinary training](./guide/4_migrating_training.md)
 
 ### 3. [`technical/`](./technical/1_configuration.md)
 
@@ -48,62 +53,68 @@ mechanics.
 - [Testing](./technical/5_testing.md)
 - [Reinforcement Learning](./technical/6_reinforcement_learning.md)
 
-## Proposed changes to ordinary training
+## Ordinary training design and verification
 
-These planning documents describe future behavior. Use the guides above for
-the current release.
-
+- [Implementation status and remaining limits](./design/implementation-status.md)
+- [Original interfaces, CPU fixtures and timings](./design/baseline.md)
 - [Architecture and design decisions](./design/training-architecture.md)
 - [Implementation backlog and acceptance criteria](./design/implementation-backlog.md)
 - [Benchmark protocols and exploratory results](./design/benchmarks.md)
 
 ## Common Tasks
 
-### Verify the package
+### Check a fresh scaffold without a dataset
+
+Start in `dl-core/` and use the same checkout in the generated project.
 
 ```bash
+uv sync --locked --extra dev
 uv run dl-core list
-```
-
-### Scaffold a new experiment repository
-
-```bash
-uv run dl-init --name my-exp --root-dir .
-```
-
-To scaffold the current directory in place:
-
-```bash
-uv run dl-init --root-dir .
-```
-
-### Run a local training job
-
-```bash
-uv run dl-run --config configs/base.yaml --validate-only
-cp configs/base.yaml experiments/debug.yaml
+uv run dl-init --name my-exp --root-dir ..
+cd ../my-exp
+uv add --editable ../dl-core
 uv run dl-run --config experiments/debug.yaml --validate-only
-uv run dl-run --config experiments/debug.yaml
+uv run dl-smoke --config experiments/debug.yaml --synthetic
+uv run dl-sweep experiments/lr_sweep.yaml --preview
 ```
 
-Generated `configs/base.yaml` files include root-level `seed` and
-`deterministic` defaults so reproducibility can be controlled explicitly. Keep
-concrete single-run configs under `experiments/`, including debug runs.
+`experiments/debug.yaml` already inherits `configs/base.yaml`. Static
+validation checks known configuration and contract constraints. Synthetic
+smoke exercises the trainer's actual steps with disposable CPU components.
+Read the list of unobserved routes before relying on a passing check.
+Sweep preview prints the expanded matrix without writing files.
 
-### Smoke-check generated dataset and model helpers
+### Inspect real data and run a named experiment
+
+Implement the wrapper in `src/datasets/my_exp.py` and configure data paths,
+class order and dimensions in `configs/base.yaml`. Real smoke defaults to
+one training batch. The image preview is project-owned and can be adapted
+to other formats.
 
 ```bash
-uv run python scripts/temporary/test_dataset.py
-uv run python scripts/temporary/preview_augmentations.py --split train
-uv run python scripts/temporary/preview_augmentations.py --split validation
-uv run python scripts/temporary/test_model.py
+uv run dl-inspect-dataset --config experiments/debug.yaml
+uv run python scripts/temporary/preview_augmentations.py --config experiments/debug.yaml --split train
+uv run dl-smoke --config experiments/debug.yaml
 ```
 
-The preview is a project-owned image starter; adapt its rendering to your
-wrapper. The generated trainer counts one iteration per training batch.
-
-### Run a sweep
+Create `experiments/baseline.yaml` with `extends: ../configs/base.yaml` and
+any run overrides. The generated `Trainer` counts iterations by default.
+[Choose one budget](../README.md#trainer-lifecycles) in iterations,
+completed cycles or successful optimizer updates.
 
 ```bash
-uv run dl-sweep experiments/lr_sweep.yaml
+uv run dl-run --config experiments/baseline.yaml --validate-only
+uv run dl-run --config experiments/baseline.yaml
 ```
+
+### Inspect an existing run
+
+Start in `artifacts/runs/<run_name>/` or
+`artifacts/sweeps/<sweep_name>/<run_name>/`. Compare `config.yaml` (sanitized
+declaration), `launch_config.yaml` (composed inputs) and
+`resolved_config.yaml` (effective settings after loader preparation).
+`config_sources.json` records where values came from.
+
+- [Diagnose a training attempt](../README.md#diagnose-a-training-attempt)
+- [Select evaluated weights or restore training](../README.md#checkpoint-selection-and-recovery)
+- [Preview, launch and resume sweeps](../README.md#sweep-preview-and-execution)

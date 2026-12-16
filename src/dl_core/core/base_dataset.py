@@ -11,6 +11,14 @@ from sklearn.model_selection import train_test_split
 from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader, Dataset, IterableDataset
 
+from dl_core.contracts import (
+    ContractError,
+    Declaration,
+    TensorInput,
+    batch_contract,
+    resolve_contract,
+    validate_contract,
+)
 from dl_core.core.base_transform import BaseTransform
 from dl_core.core.config_metadata import config_field
 from dl_core.core.registry import AUGMENTATION_REGISTRY, SAMPLER_REGISTRY
@@ -70,7 +78,18 @@ class BaseWrapper(ABC):
     Strategies: augmentation (required), sampler (optional)
     """
 
+    outputs: Declaration = None
+    batch_outputs: Declaration = None
+    batch_size_key: str | None = None
+    batch_dim: int = 0
+
     CONFIG_FIELDS = [
+        config_field(
+            "batch_size_key", "str", "Batch field used to count logical samples."
+        ),
+        config_field(
+            "batch_dim", "int", "Sample axis within a batched tensor.", default=0
+        ),
         config_field(
             "rdir",
             "str",
@@ -223,6 +242,24 @@ class BaseWrapper(ABC):
         self.config = config
         self.name: str = config.get("name", "")
         self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
+        self.batch_size_key = config.get("batch_size_key", self.batch_size_key)
+        self.batch_dim = config.get("batch_dim", self.batch_dim)
+        self._sample_contract = resolve_contract(self.outputs, config)
+        self._batch_contract = resolve_contract(self.batch_outputs, config)
+        if isinstance(self._sample_contract, TensorInput) or isinstance(
+            self._batch_contract, TensorInput
+        ):
+            raise ValueError("Dataset outputs and batch_outputs must be dictionaries")
+        self._standard_collation = type(self).collate_fn in (
+            BaseWrapper.collate_fn,
+            TextSequenceWrapper.collate_fn,
+        )
+        if (
+            self._standard_collation
+            and self._batch_contract is None
+            and self._sample_contract is not None
+        ):
+            self._batch_contract = batch_contract(self._sample_contract)
 
         # DataLoader configuration
         self.batch_size: dict[str, int] = config.get(
@@ -679,7 +716,7 @@ class BaseWrapper(ABC):
         loader_kwargs = {
             "num_workers": num_workers,
             "pin_memory": pin_memory,
-            "collate_fn": self.collate_fn,
+            "collate_fn": self._collate_for_loader,
             "prefetch_factor": prefetch_factor,
             "persistent_workers": bool(
                 self.persistent_workers[split] and num_workers > 0
@@ -938,6 +975,80 @@ class BaseWrapper(ABC):
             prefetch_factor=prefetch_factor,
         )
 
+    def get_batch_size(self, batch: dict[str, Any]) -> int:
+        """Count logical samples. Override for ragged or packed representations."""
+        key = getattr(self, "batch_size_key", None)
+        axis = getattr(self, "batch_dim", 0)
+        if key is None:
+            key = next((k for k in ("image", "images", "data") if k in batch), None)
+        if key is None:
+            key = next(
+                (
+                    k
+                    for k, field in batch.items()
+                    if isinstance(field, (torch.Tensor, list, tuple))
+                ),
+                None,
+            )
+        if key is None or key not in batch:
+            raise ContractError(
+                f"Expected batch_size_key {key!r}, observed keys {list(batch)}"
+            )
+        value = batch[key]
+        if isinstance(value, (list, tuple)):
+            # Standard collation transposes a list of views into stacked tensors.
+            if not value or not isinstance(value[0], torch.Tensor):
+                return len(value)
+            if not all(
+                isinstance(view, torch.Tensor) and -view.ndim <= axis < view.ndim
+                for view in value
+            ):
+                raise ContractError(
+                    f"Expected tensor views with batch_dim={axis} at {key}"
+                )
+            sizes = {view.size(axis) for view in value}
+            if len(sizes) != 1:
+                raise ContractError(
+                    f"Expected equal view sizes at {key}, observed {sizes}. "
+                    "Override get_batch_size for ragged batches."
+                )
+            return sizes.pop()
+        if isinstance(value, torch.Tensor) and -value.ndim <= axis < value.ndim:
+            return value.size(axis)
+        raise ContractError(
+            f"Expected batch_dim={axis} at {key}, observed {type(value).__name__}"
+        )
+
+    def validate_batch(
+        self, batch: dict[str, Any], batch_size: int, **context: Any
+    ) -> None:
+        """Check collated data against the logical count already chosen by the trainer."""
+        if self._batch_contract is not None:
+            validate_contract(
+                self._batch_contract,
+                batch,
+                path=f"{type(self).__name__}.batch",
+                batch_size=batch_size,
+                **context,
+            )
+
+    def validate_sample(self, sample: dict[str, Any], **context: Any) -> None:
+        """Check an individual transformed sample before padding or stacking."""
+        if self._sample_contract is not None:
+            validate_contract(
+                self._sample_contract,
+                sample,
+                path=f"{type(self).__name__}.outputs",
+                **context,
+            )
+
+    def _collate_for_loader(self, batch: list[dict[str, Any]]) -> dict[str, Any]:
+        """Check custom collators' samples before their structure changes."""
+        if not self._standard_collation and self._sample_contract is not None:
+            for sample in batch:
+                self.validate_sample(sample)
+        return self.collate_fn(batch)
+
     def collate_fn(self, batch: list[dict[str, Any]]) -> dict[str, Any]:
         """
         Custom collate function for batching dataset samples.
@@ -967,6 +1078,9 @@ class BaseWrapper(ABC):
         if not batch:
             return {}
 
+        if getattr(self, "_sample_contract", None) is not None:
+            for sample in batch:
+                self.validate_sample(sample)
         keys = batch[0].keys()
         collated = {}
 
@@ -1215,6 +1329,9 @@ class TextSequenceWrapper(BaseWrapper):
         if not batch:
             return {}
 
+        if self._sample_contract is not None:
+            for sample in batch:
+                self.validate_sample(sample)
         keys = batch[0].keys()
         collated: dict[str, Any] = {}
 
@@ -1649,7 +1766,7 @@ class FrameWrapper(BaseWrapper):
             shuffle=shuffle,
             pin_memory=pin_memory,
             drop_last=drop_last,
-            collate_fn=self.collate_fn,
+            collate_fn=self._collate_for_loader,
             prefetch_factor=prefetch_factor,
             persistent_workers=bool(
                 self.persistent_workers[split] and num_workers > 0

@@ -1,12 +1,10 @@
-"""
-Configuration validator for v2.0 configs.
-
-Validates that config files meet all requirements before training starts.
-"""
+"""Structural checks on a composed, statically resolved configuration."""
 
 import yaml
 from pathlib import Path
 from typing import Dict, List, Any
+
+from dl_core.utils.config import load_config
 
 
 class ConfigValidator:
@@ -16,7 +14,7 @@ class ConfigValidator:
     Checks:
     - Required sections present
     - Valid accelerator types
-    - Dataset paths exist (warning)
+    - Dataset declarations and path types
     - Config structure and consistency
     """
 
@@ -47,14 +45,18 @@ class ConfigValidator:
             return False
 
         try:
-            with open(self.config_path, "r", encoding="utf-8") as f:
-                loaded_config = yaml.safe_load(f)
-            if not isinstance(loaded_config, dict):
+            self.config = load_config(self.config_path)
+            if not self.config:
                 self.errors.append("Config root must be a YAML mapping")
-                self.config = {}
                 return False
-            self.config = loaded_config
             return True
+        except ValueError as e:
+            self.errors.append(
+                "Config root must be a YAML mapping"
+                if str(e).startswith("Expected a YAML mapping in ")
+                else str(e)
+            )
+            return False
         except yaml.YAMLError as e:
             self.errors.append(f"YAML parsing error: {e}")
             return False
@@ -62,7 +64,7 @@ class ConfigValidator:
             self.errors.append(f"Failed to read config: {e}")
             return False
 
-    def validate(self) -> bool:
+    def validate(self, config: dict[str, Any] | None = None) -> bool:
         """
         Run all validations.
 
@@ -74,10 +76,14 @@ class ConfigValidator:
         self.config = {}
 
         # Load config
-        if not self.load_config():
+        if config is not None:
+            self.config = config
+        elif not self.load_config():
             return False
 
         # Run validation checks
+        if not isinstance(self.config.get("runtime", {}), dict):
+            self.errors.append("'runtime' must be a mapping")
         self._check_required_sections()
         self._check_dataset_config()
         self._check_model_config()
@@ -91,13 +97,16 @@ class ConfigValidator:
     def _check_required_sections(self) -> None:
         """Check all required top-level sections present."""
         required_sections = self.REQUIRED_SECTIONS
-        trainer_section = self.config.get("trainer")
-        if isinstance(trainer_section, dict) and len(trainer_section) == 1:
-            trainer_name = next(iter(trainer_section))
+        if "trainer" in self.config:
             from dl_core.core import RLTrainer, TRAINER_REGISTRY
+            from dl_core.preflight import trainer_spec
 
             try:
-                trainer_class = TRAINER_REGISTRY.get_class(trainer_name)
+                _, trainer_type, _ = trainer_spec(self.config)
+                trainer_class = TRAINER_REGISTRY.get_class(trainer_type)
+            except (TypeError, ValueError) as exc:
+                self.errors.append(str(exc))
+                trainer_class = None
             except NotImplementedError:
                 trainer_class = None
             if trainer_class is not None and issubclass(trainer_class, RLTrainer):
@@ -125,20 +134,14 @@ class ConfigValidator:
             self.errors.append("'dataset' must be a dict")
             return
 
-        # Check classes (REQUIRED)
+        # Regression and other non-classification tasks need no label mapping.
         classes = dataset.get("classes")
-        if classes is None:
-            # Backward compatibility: allow class_order but warn
-            legacy_classes = dataset.get("class_order")
-            if legacy_classes is None:
-                self.errors.append(
-                    "Missing 'dataset.classes' - required to define label mapping"
-                )
-            else:
-                self.warnings.append(
-                    "'dataset.class_order' is deprecated; rename to 'classes'"
-                )
-                classes = legacy_classes
+        if "class_order" in dataset:
+            self.warnings.append(
+                "'dataset.class_order' is deprecated; rename to 'classes'"
+            )
+            if classes is None:
+                classes = dataset["class_order"]
         if classes is not None and (
             not isinstance(classes, list)
             or not all(isinstance(class_name, str) for class_name in classes)
@@ -147,6 +150,8 @@ class ConfigValidator:
             classes = None
 
         # Check num_classes
+        if "dataset.num_classes" in getattr(self.config, "deferred", {}):
+            classes = None
         if "num_classes" in dataset and classes is not None:
             num_classes = dataset["num_classes"]
             expected = len(classes)
@@ -156,16 +161,10 @@ class ConfigValidator:
                     f"classes has {expected} entries"
                 )
 
-        # Check dataset paths (warning only)
+        # A path may refer to remote storage or exist only on the worker.
         for key in ["train_root", "val_root", "test_root"]:
-            if key in dataset:
-                path_value = dataset[key]
-                if not isinstance(path_value, str):
-                    self.errors.append(f"'dataset.{key}' must be a path string")
-                    continue
-                path = Path(path_value)
-                if not path.exists():
-                    self.warnings.append(f"Dataset path does not exist: {key}={path}")
+            if key in dataset and not isinstance(dataset[key], str):
+                self.errors.append(f"'dataset.{key}' must be a path string")
 
     def _check_model_config(self) -> None:
         """Validate model configuration."""
@@ -281,7 +280,12 @@ class ConfigValidator:
             self.errors.append("Accelerator config must be string or dict")
             return
 
-        if accel_type not in self.VALID_ACCELERATORS:
+        from dl_core.core import ACCELERATOR_REGISTRY
+
+        if not isinstance(accel_type, str) or (
+            accel_type not in self.VALID_ACCELERATORS
+            and not ACCELERATOR_REGISTRY.is_registered(accel_type)
+        ):
             self.errors.append(
                 f"Invalid accelerator type: '{accel_type}'. "
                 f"Must be one of {self.VALID_ACCELERATORS}"
@@ -330,19 +334,23 @@ class ConfigValidator:
         return len(self.errors) == 0
 
 
-def validate_config(config_path: str, verbose: bool = True) -> bool:
+def validate_config(config_path: str | dict[str, Any], verbose: bool = True) -> bool:
     """
     Validate a config file.
 
     Args:
-        config_path: Path to YAML config
+        config_path: Path to YAML config or already resolved run config
         verbose: Print validation report
 
     Returns:
         True if valid
     """
-    validator = ConfigValidator(config_path)
-    is_valid = validator.validate()
+    if isinstance(config_path, dict):
+        validator = ConfigValidator(config_path.get("_config_path", "<config>"))
+        is_valid = validator.validate(config_path)
+    else:
+        validator = ConfigValidator(config_path)
+        is_valid = validator.validate()
 
     if verbose:
         validator.print_report()

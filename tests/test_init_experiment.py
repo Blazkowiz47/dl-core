@@ -13,9 +13,10 @@ import torch
 import yaml
 
 from dl_core import load_local_components
-from dl_core.core import IterationTrainer, MODEL_REGISTRY, TRAINER_REGISTRY
+from dl_core.core import CRITERION_REGISTRY, MODEL_REGISTRY, TRAINER_REGISTRY, Trainer
 from dl_core.init_extensions import InitExtension, ScaffoldContext
 from dl_core.init_experiment import create_experiment_scaffold, main as init_main
+from dl_core.utils.config import load_config
 
 
 class FakePromptExtension(InitExtension):
@@ -54,11 +55,7 @@ class FakeTrackingExtension(InitExtension):
 
     def apply(self, context: ScaffoldContext) -> None:
         if context.tracking_backend in {None, self.tracking_backend}:
-            context.replace_in_file(
-                "configs/base_sweep.yaml",
-                "tracking:\n",
-                f"tracking:\n  backend: {self.tracking_backend}\n",
-            )
+            context.set_tracking(self.tracking_backend)
         context.set_file(f"{self.name}.txt", "enabled\n")
 
 
@@ -266,7 +263,10 @@ def test_scaffold_uses_project_named_dataset_and_trainer(tmp_path: Path) -> None
     assert (target_dir / "src" / "datasets" / "named_demo.py").exists()
     assert (target_dir / "src" / "models" / "resnet_example.py").exists()
     assert (target_dir / "src" / "trainers" / "named_demo.py").exists()
-    assert not (target_dir / "src" / "criterions").exists()
+    assert (target_dir / "src" / "criterions" / "project_cross_entropy.py").is_file()
+    debug = yaml.safe_load((target_dir / "experiments" / "debug.yaml").read_text())
+    assert debug["extends"] == "../configs/base.yaml"
+    assert "models" not in debug
     assert not (target_dir / "src" / "optimizers").exists()
     assert not (target_dir / "src" / "schedulers").exists()
     assert not (target_dir / "presets.yaml").exists()
@@ -297,8 +297,10 @@ def test_scaffold_uses_project_named_dataset_and_trainer(tmp_path: Path) -> None
         target_dir / "scripts" / "temporary" / "README.md"
     ).read_text()
     gitignore_text = (target_dir / ".gitignore").read_text()
-    assert list(config["models"].keys()) == ["resnet_example"]
-    assert "name" not in config["models"]["resnet_example"]
+    assert list(config["models"]) == ["classifier"]
+    assert config["models"]["classifier"]["type"] == "resnet_example"
+    assert config["optimizers"]["classifier"]["models"] == ["classifier"]
+    assert config["optimizers"]["classifier"]["type"] == "adamw"
     assert "from dl_core.models" not in model_text
     assert "from torchvision.models import" in model_text
     assert "# 1. Retrieve and prepare inputs." in model_text
@@ -310,14 +312,18 @@ def test_scaffold_uses_project_named_dataset_and_trainer(tmp_path: Path) -> None
     assert "name" not in config["trainer"][component_name]
     assert config["trainer"][component_name]["iterations"] == 100
     assert "epochs" not in config["trainer"][component_name]
-    assert config["criterions"]["crossentropy"] is None
-    assert "name" not in config["metric_managers"]["standard"]
+    assert config["criterions"]["classification"]["type"] == "project_cross_entropy"
+    assert config["metric_managers"]["classification"] == {
+        "type": "generic", "metrics": ["accuracy", "f1"],
+    }
+    for name, callback in config["callbacks"].items():
+        assert callback["type"] == name
     assert "name" not in config["runtime"]
     assert "name" not in config["experiment"]
     assert config["deterministic"] is True
     assert "# name: named-demo" in base_text
     assert "# ema:" in base_text
-    assert "#   models: [main]" in base_text
+    assert "#   models: [classifier]" in base_text
     assert list(presets["accelerators"].keys()) == [
         "cpu",
         "single_gpu",
@@ -355,7 +361,8 @@ def test_scaffold_uses_project_named_dataset_and_trainer(tmp_path: Path) -> None
     assert 'extends_template: "../configs/base_sweep.yaml"' in lr_sweep_text
     assert lr_sweep["fixed"]["accelerators"] == "preset:accelerators.cpu"
     assert lr_sweep["fixed"]["executors"] == "preset:executors.local"
-    assert lr_sweep["tracking"]["run_name_template"] == "lr_{optimizers.lr}"
+    assert lr_sweep["tracking"]["run_name_template"] == "lr_${optimizers.classifier.lr}"
+    assert set(lr_sweep["grid"]) == {"optimizers.classifier.lr"}
     assert "sweep=experiments/lr_sweep.yaml" in experiments_log
     assert "kind=new" in experiments_log
     assert "# named-demo Experiment Repository Guidelines" in agents_text
@@ -363,6 +370,12 @@ def test_scaffold_uses_project_named_dataset_and_trainer(tmp_path: Path) -> None
     assert "## Configs and checks" in agents_text
     assert "## Implementation" in agents_text
     assert "## Safety and maintenance" in agents_text
+    assert "Move any inline loss out of the model or trainer" in agents_text
+    assert 'self.criterions["regularizer"]' in agents_text
+    assert "alternating GAN" in agents_text
+    assert "## Preflight checklist" in agents_text
+    assert "Ask the user before implementing an architectural departure" in agents_text
+    assert "dl-smoke --synthetic" in agents_text
     assert "Reuse `experiments/debug.yaml`" in agents_text
     assert "editing the same file instead of creating a YAML for every check" in agents_text
     assert "`iterations` counts consumed" in agents_text
@@ -394,8 +407,32 @@ def test_scaffold_uses_project_named_dataset_and_trainer(tmp_path: Path) -> None
 
     load_local_components(str(target_dir / "configs" / "base.yaml"))
     trainer_class = TRAINER_REGISTRY.get_class(component_name)
-    assert issubclass(trainer_class, IterationTrainer)
-    assert trainer_class._perform_training is IterationTrainer._perform_training
+    assert trainer_class.__bases__ == (Trainer,)
+    assert trainer_class._perform_training is Trainer._perform_training
+    for step in ("forward_step", "train_step", "validation_step", "test_step"):
+        assert step in vars(trainer_class)
+    criterion = CRITERION_REGISTRY.get("project_cross_entropy", {})
+    logits = torch.tensor([[0.0, 1.0], [2.0, -1.0]], requires_grad=True)
+    labels = torch.tensor([1, 0])
+    loss = criterion({"logits": logits, "label": labels})["loss"]
+    torch.testing.assert_close(loss, torch.nn.functional.cross_entropy(logits, labels))
+    loss.backward()
+    assert logits.grad is not None
+
+
+def test_project_presets_target_named_components(tmp_path: Path) -> None:
+    """Resolve project budgets and bundled presets without extra components."""
+    target = create_experiment_scaffold("demo-project", root_dir=str(tmp_path))
+    experiment = target / "experiments" / "quick.yaml"
+    experiment.write_text(
+        "extends: ../configs/base.yaml\n"
+        "presets: [training.quick, optimizers.conservative, schedulers.cosine]\n"
+    )
+    config = load_config(experiment)
+    assert list(config["trainer"]) == ["demo_project"]
+    assert config["trainer"]["demo_project"]["iterations"] == 5
+    assert config["optimizers"]["classifier"]["lr"] == 1.0e-5
+    assert config["schedulers"]["decay"]["optimizer"] == "classifier"
 
 
 def test_scaffold_model_helper_executes_name_less_binary_model(
@@ -408,8 +445,8 @@ def test_scaffold_model_helper_executes_name_less_binary_model(
     )
     config_path = target_dir / "configs" / "base.yaml"
     config = yaml.safe_load(config_path.read_text())
-    config["dataset"]["num_classes"] = 1
-    config["models"]["resnet_example"]["num_classes"] = 1
+    assert len(config["dataset"]["classes"]) == 2
+    config["models"]["classifier"]["output_dim"] = 1
     config_path.write_text(yaml.safe_dump(config, sort_keys=False))
 
     result = subprocess.run(
@@ -428,13 +465,13 @@ def test_scaffold_model_helper_executes_name_less_binary_model(
     )
 
     assert result.returncode == 0, result.stderr
-    assert "Model key: resnet_example" in result.stdout
+    assert "Model key: classifier" in result.stdout
     assert "probabilities: tensor(shape=[2, 1]" in result.stdout
 
     load_local_components(str(config_path))
     model = MODEL_REGISTRY.get(
         "resnet_example",
-        config["models"]["resnet_example"],
+        config["models"]["classifier"],
     )
     model.eval()
     with torch.no_grad():

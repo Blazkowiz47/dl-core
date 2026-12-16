@@ -33,7 +33,10 @@ def validate_sweep_config(sweep_config: dict) -> List[str]:
     # Validate seeds
     if "seeds" in sweep_config:
         seeds = sweep_config["seeds"]
-        if not isinstance(seeds, list) or not all(isinstance(s, int) for s in seeds):
+        if not isinstance(seeds, list) or not all(
+            type(s) is int or (isinstance(s, str) and s.startswith("${"))
+            for s in seeds
+        ):
             errors.append("'seeds' must be a list of integers")
 
     return errors

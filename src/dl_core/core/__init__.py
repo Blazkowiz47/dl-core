@@ -28,8 +28,9 @@ from .adaptive_computation_trainer import (
 )
 from .base_callback import Callback
 from .batched_environment import BatchedEnvironment
+from .base_trainer import BaseTrainer
 from .epoch_trainer import EpochTrainer
-from .iteration_trainer import IterationTrainer
+from .iteration_trainer import IterationTrainer, Trainer
 from .sequence_trainer import SequenceStepOutput, SequenceTrainer
 from .base_transform import BaseTransform
 from .rl_trainer import RLTrainer
@@ -71,6 +72,7 @@ from .registry import (
     METRIC_MANAGER_REGISTRY,
     METRICS_SOURCE_REGISTRY,
     METRIC_REGISTRY,
+    METRIC_STATE_REGISTRY,
     MODEL_REGISTRY,
     OPTIMIZER_REGISTRY,
     BIOMETRIC_PREPROCESSOR_REGISTRY,
@@ -91,6 +93,7 @@ from .registry import (
     register_executor,
     register_face_detector,
     register_metric,
+    register_metric_state,
     register_metric_manager,
     register_metrics_source,
     register_biometric_preprocessor,
@@ -121,6 +124,8 @@ __all__ = [
     "BaseSampler",
     "Callback",
     "BatchedEnvironment",
+    "BaseTrainer",
+    "Trainer",
     "EpochTrainer",
     "IterationTrainer",
     "SequenceTrainer",
@@ -163,6 +168,7 @@ __all__ = [
     "EPISODE_MANAGER_REGISTRY",
     "CRITERION_REGISTRY",
     "METRIC_REGISTRY",
+    "METRIC_STATE_REGISTRY",
     "METRIC_MANAGER_REGISTRY",
     "CALLBACK_REGISTRY",
     "FACE_DETECTOR_REGISTRY",
@@ -183,6 +189,7 @@ __all__ = [
     "register_face_detector",
     "register_criterion",
     "register_metric",
+    "register_metric_state",
     "register_callback",
     "register_accelerator",
     "register_augmentation",

@@ -17,9 +17,12 @@ class AccuracyMetric(BaseMetric):
     Pure function implementation - no state, no distributed logic.
     Supports both binary and multiclass classification.
 
-    COMPUTATION MODE: COMPUTE_THEN_AVERAGE
-    This metric can be computed locally and averaged across ranks.
+    Generic results use global counts and fractions. The legacy two-array
+    interface returns a percentage.
     """
+
+    bindings = {"matrix": "classification.matrix"}
+    outputs = ("accuracy",)
 
     CONFIG_FIELDS = [
         config_field(
@@ -41,7 +44,8 @@ class AccuracyMetric(BaseMetric):
         self.num_classes = self.config.get("num_classes", 2)
 
     def compute(
-        self, predictions: np.ndarray, labels: np.ndarray, **kwargs: Any
+        self, inputs: dict[str, Any] | np.ndarray | None = None,
+        labels: np.ndarray | None = None, **kwargs: Any,
     ) -> Dict[str, float]:
         """
         Compute accuracy from predictions and labels.
@@ -65,6 +69,13 @@ class AccuracyMetric(BaseMetric):
             >>> print(result)
             {"accuracy": 100.0}
         """
+        if isinstance(inputs, dict):
+            matrix = inputs["matrix"].double()
+            return {"accuracy": float(matrix.diagonal().sum() / matrix.sum())}
+
+        predictions = kwargs["predictions"] if inputs is None else inputs
+        if labels is None:
+            raise TypeError("Legacy accuracy expects labels")
         if len(predictions) == 0 or len(labels) == 0:
             return {"accuracy": 0.0}
 

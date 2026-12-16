@@ -10,17 +10,30 @@ import torch
 
 from dl_core import load_builtin_components, load_local_components
 from dl_core.core import DATASET_REGISTRY
-from dl_core.utils.config import load_config
+from dl_core.core.base_dataset import BaseWrapper
+from dl_core.synthetic import SyntheticDataset
+from dl_core.utils.config import load_composed, resolve_config
 
 _SPLITS = ("train", "validation", "test")
+_LOCAL_RUNTIME = {"world_size": 1, "device_type": "cpu", "distributed_mode": "none"}
 
 
-def _force_local_loader_settings(dataset_config: dict[str, Any]) -> dict[str, Any]:
-    """Force single-process DataLoader settings for local inspection."""
-    config = dict(dataset_config)
-    config["num_workers"] = {split: 0 for split in _SPLITS}
-    config["prefetch_factor"] = {split: None for split in _SPLITS}
-    return config
+def _inspection_dataset(config: dict[str, Any], synthetic: bool) -> BaseWrapper | SyntheticDataset:
+    """Select one data source, keeping real loaders in the current process."""
+    options = config.get("dataset")
+    if not isinstance(options, dict) or not options.get("name"):
+        raise ValueError("dataset.name is required")
+    options.setdefault("deterministic", config.get("deterministic", True))
+    options.setdefault("seed", config.get("seed", 42))
+    if synthetic:
+        return SyntheticDataset(options)
+    options["num_workers"] = {split: 0 for split in _SPLITS}
+    options["prefetch_factor"] = {split: None for split in _SPLITS}
+    options["persistent_workers"] = {split: False for split in _SPLITS}
+    dataset = DATASET_REGISTRY.get(options["name"], options)
+    if getattr(dataset, "auto_split", False):
+        dataset.auto_generate_partitions()
+    return dataset
 
 
 def _format_value(value: Any) -> str:
@@ -53,6 +66,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Path to the experiment config file.",
     )
     parser.add_argument(
+        "--synthetic",
+        action="store_true",
+        help="Preview four generated samples without opening the dataset.",
+    )
+    parser.add_argument(
         "--sample-split",
         default="train",
         choices=list(_SPLITS),
@@ -67,29 +85,30 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     config_path = Path(args.config).resolve()
-    if not config_path.exists():
+    if not config_path.is_file():
         parser.error(f"Config file not found: {config_path}")
 
     load_builtin_components()
     load_local_components(config_path)
-    config = load_config(str(config_path))
-
-    dataset_config = config.get("dataset", {})
-    if not isinstance(dataset_config, dict) or not dataset_config.get("name"):
-        parser.error("dataset.name is required for dl-inspect-dataset")
-    dataset_config = _force_local_loader_settings(dataset_config)
-    dataset_config.setdefault("deterministic", config.get("deterministic", True))
-
-    dataset_name = str(dataset_config["name"])
-    dataset = DATASET_REGISTRY.get(
-        dataset_name,
-        dataset_config,
-    )
+    try:
+        config = resolve_config(load_composed(config_path), runtime=_LOCAL_RUNTIME)
+        dataset = _inspection_dataset(config, args.synthetic)
+    except (ValueError, NotImplementedError) as exc:
+        parser.error(str(exc))
 
     print(f"Config: {config_path}")
-    print(f"Dataset: {dataset_name}")
+    print(f"Dataset: {config['dataset']['name']}")
     if getattr(dataset, "classes", None):
         print(f"Classes: {list(dataset.classes)}")
+
+    if args.synthetic:
+        print("Source: synthetic (real split sizes unknown)")
+        try:
+            batch = dataset.batch(args.sample_split)
+        except ValueError as exc:
+            parser.error(str(exc))
+        _print_mapping(f"{args.sample_split} batch", batch)
+        return 0
 
     print("Split sizes")
     preview_loader = None
@@ -99,16 +118,20 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  - {split}: unavailable")
             continue
 
-        split_size = len(dataloader.dataset)
-        print(f"  - {split}: {split_size} samples")
+        try:
+            split_size = len(dataloader.dataset)
+        except TypeError:
+            print(f"  - {split}: unknown size")
+        else:
+            print(f"  - {split}: {split_size} samples")
         if split == args.sample_split:
             preview_loader = dataloader
 
-    if preview_loader is None or len(preview_loader.dataset) == 0:
+    batch = next(iter(preview_loader), None) if preview_loader is not None else None
+    if batch is None:
         print(f"No preview batch available for split: {args.sample_split}")
         return 0
 
-    batch = next(iter(preview_loader))
     _print_mapping(f"{args.sample_split} batch", batch)
     return 0
 

@@ -1,0 +1,417 @@
+{
+  "run_id": "ac8a611234e3459fb45c68b726eaa7ac",
+  "base_commit": "40a842940cea2fdb91b153b4374e94ca2af9799c",
+  "working_tree_sha256": {
+    "scripts/benchmark_config_resolution.py": "f5164dda83878db535be8adb8a55c6eab5214f8fd8e475d3a91507708fd592f4",
+    "src/dl_core/utils/config.py": "7ff4cea2bf1afb8b8d54f4af6ba67d8d5b6e3bc4d8c5ae6d0c33d69d2ca461ea",
+    "src/dl_core/utils/config_resolver.py": "982dab03371507c810f352094e520fcdfd351fedd4d29b05100a90bae421c26d",
+    "src/dl_core/sweep/config/config_builder.py": "c1942ddd0914c4d9403569da748488afc8f6b7fa70d0c42a44301698a41685df",
+    "src/dl_core/sweep/config/config_utils.py": "cf069a99bb13d44da91273442127ff50efb1f41cd9f083281c2fa3b6ea32c05a",
+    "src/dl_core/templates/presets.yaml": "768da4960bbc7c330413b1f4b6cdb859a6cacb4cb7385605fceb0b41f82a15eb"
+  },
+  "command": [
+    "scripts/benchmark_config_resolution.py",
+    "--repeats",
+    "5"
+  ],
+  "machine": "Linux-6.8.0-147-generic-x86_64-with-glibc2.39",
+  "logical_cpus": 40,
+  "python": "3.11.13",
+  "pyyaml": "6.0.3",
+  "cpu_threads": {
+    "OMP_NUM_THREADS": null,
+    "MKL_NUM_THREADS": null
+  },
+  "fixture": {
+    "base_yaml": "dataset:\n  width: ${dataset.height}\nmodels:\n  encoder:\n    dim: ${dataset.width * variables.channels}\ntrainer:\n  train:\n    iterations: ${runtime.steps_per_epoch * 2}\n",
+    "encoder_channels_from_one_through": [
+      3,
+      30,
+      300
+    ],
+    "heights": [
+      16,
+      32
+    ],
+    "learning_rates": [
+      0.001,
+      0.01
+    ],
+    "seeds": [
+      7,
+      8
+    ],
+    "run_name_template": "d${models.encoder.dim}-w${dataset.width}-${variables.lr}-s${seed}",
+    "repeats_per_size_per_mode": 5
+  },
+  "scope": [
+    "One CPU process with zero workers. Inputs are synthetic configuration values.",
+    "First parse measures the in-memory base YAML after imports using the package loader.",
+    "Timing covers generate_run_configs and prepare_configs. Builder setup and checks are excluded.",
+    "Separate traced trials measure peak Python allocations with both lists retained. RSS is excluded.",
+    "No component preflight, dataset access, run file writes, dispatch or training."
+  ],
+  "first_parse_ns": 859826,
+  "negative_control": "Grid indices [0, 1]: Duplicate sweep run name 'x_1_seed_42'",
+  "warmup": [
+    {
+      "rows": 24,
+      "traced": false,
+      "generate_ns": 7157127,
+      "total_ns": 8835306,
+      "ns_per_row": 368137.75,
+      "peak_bytes": null
+    },
+    {
+      "rows": 24,
+      "traced": true,
+      "generate_ns": 33241381,
+      "total_ns": 38544660,
+      "ns_per_row": 1606027.5,
+      "peak_bytes": 419222
+    }
+  ],
+  "trials": [
+    {
+      "repeat": 1,
+      "rows": 24,
+      "traced": false,
+      "generate_ns": 6484013,
+      "total_ns": 8084821,
+      "ns_per_row": 336867.5416666667,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 1,
+      "rows": 24,
+      "traced": true,
+      "generate_ns": 32587414,
+      "total_ns": 37858960,
+      "ns_per_row": 1577456.6666666667,
+      "peak_bytes": 418844
+    },
+    {
+      "repeat": 1,
+      "rows": 240,
+      "traced": false,
+      "generate_ns": 62480314,
+      "total_ns": 79221837,
+      "ns_per_row": 330090.9875,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 1,
+      "rows": 240,
+      "traced": true,
+      "generate_ns": 323675777,
+      "total_ns": 377673500,
+      "ns_per_row": 1573639.5833333333,
+      "peak_bytes": 3615252
+    },
+    {
+      "repeat": 1,
+      "rows": 2400,
+      "traced": false,
+      "generate_ns": 705747822,
+      "total_ns": 995252966,
+      "ns_per_row": 414688.73583333334,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 1,
+      "rows": 2400,
+      "traced": true,
+      "generate_ns": 3500061333,
+      "total_ns": 4177659053,
+      "ns_per_row": 1740691.2720833332,
+      "peak_bytes": 35412636
+    },
+    {
+      "repeat": 2,
+      "rows": 240,
+      "traced": true,
+      "generate_ns": 332057070,
+      "total_ns": 386489683,
+      "ns_per_row": 1610373.6791666667,
+      "peak_bytes": 3615468
+    },
+    {
+      "repeat": 2,
+      "rows": 240,
+      "traced": false,
+      "generate_ns": 61790627,
+      "total_ns": 77774903,
+      "ns_per_row": 324062.0958333333,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 2,
+      "rows": 2400,
+      "traced": true,
+      "generate_ns": 3532760562,
+      "total_ns": 4260451918,
+      "ns_per_row": 1775188.2991666666,
+      "peak_bytes": 35412582
+    },
+    {
+      "repeat": 2,
+      "rows": 2400,
+      "traced": false,
+      "generate_ns": 729976036,
+      "total_ns": 1044433023,
+      "ns_per_row": 435180.42625,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 2,
+      "rows": 24,
+      "traced": true,
+      "generate_ns": 32992894,
+      "total_ns": 38624233,
+      "ns_per_row": 1609343.0416666667,
+      "peak_bytes": 419438
+    },
+    {
+      "repeat": 2,
+      "rows": 24,
+      "traced": false,
+      "generate_ns": 6434345,
+      "total_ns": 8028360,
+      "ns_per_row": 334515.0,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 3,
+      "rows": 2400,
+      "traced": false,
+      "generate_ns": 715384264,
+      "total_ns": 1028823682,
+      "ns_per_row": 428676.5341666667,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 3,
+      "rows": 2400,
+      "traced": true,
+      "generate_ns": 3544054658,
+      "total_ns": 4242709846,
+      "ns_per_row": 1767795.7691666668,
+      "peak_bytes": 35412636
+    },
+    {
+      "repeat": 3,
+      "rows": 24,
+      "traced": false,
+      "generate_ns": 6452179,
+      "total_ns": 8081954,
+      "ns_per_row": 336748.0833333333,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 3,
+      "rows": 24,
+      "traced": true,
+      "generate_ns": 32881168,
+      "total_ns": 38189983,
+      "ns_per_row": 1591249.2916666667,
+      "peak_bytes": 419006
+    },
+    {
+      "repeat": 3,
+      "rows": 240,
+      "traced": false,
+      "generate_ns": 60752113,
+      "total_ns": 76646793,
+      "ns_per_row": 319361.6375,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 3,
+      "rows": 240,
+      "traced": true,
+      "generate_ns": 369112795,
+      "total_ns": 425356013,
+      "ns_per_row": 1772316.7208333334,
+      "peak_bytes": 3615414
+    },
+    {
+      "repeat": 4,
+      "rows": 24,
+      "traced": true,
+      "generate_ns": 33098606,
+      "total_ns": 38242645,
+      "ns_per_row": 1593443.5416666667,
+      "peak_bytes": 419978
+    },
+    {
+      "repeat": 4,
+      "rows": 24,
+      "traced": false,
+      "generate_ns": 6426878,
+      "total_ns": 7990029,
+      "ns_per_row": 332917.875,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 4,
+      "rows": 240,
+      "traced": true,
+      "generate_ns": 325567738,
+      "total_ns": 381809253,
+      "ns_per_row": 1590871.8875,
+      "peak_bytes": 3615252
+    },
+    {
+      "repeat": 4,
+      "rows": 240,
+      "traced": false,
+      "generate_ns": 61591419,
+      "total_ns": 77589477,
+      "ns_per_row": 323289.4875,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 4,
+      "rows": 2400,
+      "traced": true,
+      "generate_ns": 3430385130,
+      "total_ns": 4166218967,
+      "ns_per_row": 1735924.5695833333,
+      "peak_bytes": 35412636
+    },
+    {
+      "repeat": 4,
+      "rows": 2400,
+      "traced": false,
+      "generate_ns": 715441645,
+      "total_ns": 1013426508,
+      "ns_per_row": 422261.045,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 5,
+      "rows": 240,
+      "traced": false,
+      "generate_ns": 61288521,
+      "total_ns": 77154735,
+      "ns_per_row": 321478.0625,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 5,
+      "rows": 240,
+      "traced": true,
+      "generate_ns": 324454182,
+      "total_ns": 378902054,
+      "ns_per_row": 1578758.5583333333,
+      "peak_bytes": 3615252
+    },
+    {
+      "repeat": 5,
+      "rows": 2400,
+      "traced": false,
+      "generate_ns": 735513280,
+      "total_ns": 1033019560,
+      "ns_per_row": 430424.81666666665,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 5,
+      "rows": 2400,
+      "traced": true,
+      "generate_ns": 3446735027,
+      "total_ns": 4180678631,
+      "ns_per_row": 1741949.4295833334,
+      "peak_bytes": 35412582
+    },
+    {
+      "repeat": 5,
+      "rows": 24,
+      "traced": false,
+      "generate_ns": 6448879,
+      "total_ns": 8058435,
+      "ns_per_row": 335768.125,
+      "peak_bytes": null
+    },
+    {
+      "repeat": 5,
+      "rows": 24,
+      "traced": true,
+      "generate_ns": 32756116,
+      "total_ns": 37981539,
+      "ns_per_row": 1582564.125,
+      "peak_bytes": 419222
+    }
+  ],
+  "summary": {
+    "24": {
+      "ns_per_row": {
+        "median": 335768.125,
+        "range": [
+          332917.875,
+          336867.5416666667
+        ]
+      },
+      "traced_ns_per_row": {
+        "median": 1591249.2916666667,
+        "range": [
+          1577456.6666666667,
+          1609343.0416666667
+        ]
+      },
+      "python_peak_bytes": {
+        "median": 419222,
+        "range": [
+          418844,
+          419978
+        ]
+      }
+    },
+    "240": {
+      "ns_per_row": {
+        "median": 323289.4875,
+        "range": [
+          319361.6375,
+          330090.9875
+        ]
+      },
+      "traced_ns_per_row": {
+        "median": 1590871.8875,
+        "range": [
+          1573639.5833333333,
+          1772316.7208333334
+        ]
+      },
+      "python_peak_bytes": {
+        "median": 3615252,
+        "range": [
+          3615252,
+          3615468
+        ]
+      }
+    },
+    "2400": {
+      "ns_per_row": {
+        "median": 428676.5341666667,
+        "range": [
+          414688.73583333334,
+          435180.42625
+        ]
+      },
+      "traced_ns_per_row": {
+        "median": 1741949.4295833334,
+        "range": [
+          1735924.5695833333,
+          1775188.2991666666
+        ]
+      },
+      "python_peak_bytes": {
+        "median": 35412636,
+        "range": [
+          35412582,
+          35412636
+        ]
+      }
+    }
+  }
+}

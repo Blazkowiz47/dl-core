@@ -9,7 +9,7 @@ fixed:
   runtime:
     log_level: INFO
   trainer:
-    standard:
+    "project_trainer":
       iterations: 20
 
 default_grid: {}
@@ -20,11 +20,11 @@ tracking:
   # repository root name.
   # sweep_name: my_custom_sweep
   # Optional sweep grouping override. Defaults to the sweep filename.
-  run_name_template: "lr_{optimizers.lr}"
-  description_template: "learning_rate={optimizers.lr}"
+  run_name_template: "lr_${optimizers.classifier.lr}"
+  description_template: "learning_rate=${optimizers.classifier.lr}"
   auto_tags:
-    optimizer: "from:optimizers.name"
-    learning_rate: "from:optimizers.lr"
+    optimizer: "from:optimizers.classifier.type"
+    learning_rate: "from:optimizers.classifier.lr"
 
 seeds: [2025]
 

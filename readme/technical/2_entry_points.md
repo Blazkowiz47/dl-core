@@ -17,6 +17,9 @@ minimal YAML snippet when the component has a direct config shape.
 ```bash
 uv run dl-core list
 uv run dl-core list sampler
+uv run dl-core describe criterion crossentropy
+uv run dl-core add trainer MyTrainer
+uv run dl-core add metric_state LabelCount
 uv run dl-core add augmentation Custom1
 uv run dl-core add dataset LocalDataset
 uv run dl-core add dataset FrameDataset --base frame
@@ -35,7 +38,7 @@ Useful flags:
 
 Dataset scaffold bases:
 
-- plain `dl-core`: `base`, `frame`, `text_sequence`, `adaptive_computation`
+- plain `dl-core`: `base`, `frame`, `text_sequence`, `adaptive_computation`, `tar_shard`
 - with `dl-azure`: `azure_compute`, `azure_streaming`,
   `azure_compute_frame`, `azure_streaming_frame`,
   `azure_compute_multiframe`, `azure_streaming_multiframe`
@@ -44,11 +47,42 @@ Non-dataset component scaffolds can also use `--base` with a registered
 component name such as `metric_logger`, `standard`, `adamw`, or `cosine`,
 or with a fully qualified class path.
 
-Default-base scaffolds for augmentations, metrics, metric managers,
+Default-base scaffolds for augmentations, metrics, metric states, metric managers,
 criterions, models, and executors now include ready-to-edit method stubs
 instead of empty wrapper subclasses.
 
 Built-in callback bases include `metric_logger` and `dataset_refresh`.
+
+### Diagnostics for one training attempt
+
+Local distributed launches and Azure submissions generate a fresh attempt
+ID. Elastic restarts append a restart counter to generated IDs. For an
+external launcher that reuses rendezvous settings, set `DL_CORE_ATTEMPT_ID`
+to the same fresh ID on every rank. An explicit `runtime.attempt_id` takes
+precedence. Reusing an explicit ID can cause a directory collision.
+
+Worker logs include the active rank, phase, iteration and component when
+available. Use the attempt and invocation IDs to find the corresponding
+event in that rank's timeline.
+
+Set `ATTEMPT` to the directory ending in `diagnostics/attempt_<id>` under
+the run directory. To regenerate the report from the recorded rank histories,
+run
+
+```bash
+uv run dl-core diagnostics report "$ATTEMPT"
+```
+
+Inspect `report.html`, `report.json` and `timeline.json` in that directory.
+Read entry, return and failure events separately. Different evaluation batch
+counts can be valid. Missing events or incomplete histories limit conclusions
+about the cause of a stall. Native DDP collectives, compiled operations
+and cached aliases can be absent from the recording. Allow disk space for
+the decoded timeline and the temporary SQLite index used to compare ranks.
+
+The other actions are `compact` to repack history and `delete` to remove
+an attempt. Only maintain a completed attempt after checking its path and
+preserving any evidence you need.
 
 ## `dl-init`
 
@@ -73,10 +107,15 @@ Important arguments:
   and `--with-wandb` when the relevant extra package is installed
 
 Only one explicit sweep tracking backend can be selected. Azure MLflow is the
-default when Azure is selected without another tracker. Extension patch anchors are
-checked before files are written. In-place init patches supported existing
-config and bootstrap files, preserving their other content, and refuses to
-replace an existing project-owned component file.
+default when Azure is selected without another tracker. Extensions can merge
+settings, add named callbacks and select a tracking backend through the
+scaffold API. In-place init preserves existing project-owned components.
+Review the resulting config before running.
+
+Use `uv run dl-init --refresh-agents --root-dir .` in an existing scaffold
+to review a diff before replacing `AGENTS.md`. This leaves code and YAML
+unchanged. The `dl-migrate` command is a placeholder. Follow the
+[migration guide](../guide/4_migrating_training.md) for manual changes.
 
 `dl-init-experiment` remains available as a compatibility alias for older
 scripts.
@@ -86,6 +125,7 @@ scripts.
 Runs a single local training job through the local executor.
 
 ```bash
+uv run dl-run --config experiments/debug.yaml --validate-only
 uv run dl-run --config experiments/debug.yaml
 ```
 
@@ -96,39 +136,50 @@ Useful flags:
 - `--dry-run`
 - `--log-level`
 
-Notes:
+For ordinary training, `--validate-only` checks config and registered class
+metadata without constructing a dataset or training components. Inspect the
+dotted instance paths and deferred checks. Custom routing, actual files and
+loader-dependent values need further checks. Reinforcement learning retains
+its separate setup check.
 
-- `--validate-only` now performs a lightweight preflight: it validates the
-  config, resolves the configured components, safely instantiates the dataset,
-  models, criterions, optimizer, and optional scheduler, then exits without
-  starting training. Malformed YAML roots and section types are reported as
-  validation errors instead of failing with an internal exception.
+`--name` overrides `runtime.name` and the fallback config filename stem.
+Quote expressions in the shell, for example
+`--name 'baseline_${seed}'`. The name must resolve before dispatch.
 
 ## `dl-smoke`
 
-Runs a lightweight one-batch dataset and model smoke check.
+Run real step methods in a disposable CPU setup. A training step can
+backpropagate and update the temporary model. The check uses temporary
+output, disables configured callbacks and tracking, and reports observed
+and unobserved components. It cannot verify branches that did not run.
 
 ```bash
-uv run dl-smoke --config configs/base.yaml
+uv run dl-smoke --config experiments/debug.yaml --synthetic
+uv run dl-smoke --config experiments/debug.yaml
+uv run dl-smoke --config experiments/debug.yaml --split validation
 ```
 
-Useful flags:
-
-- `--config`
-- `--split`
+For a training configuration, `--synthetic` uses four samples per phase
+by default and exercises training, validation and test. The real-data
+default is one training batch. Use `--split train`, `--split validation`
+or `--split test` to select one phase. Synthetic mode reads class-level
+[contracts](1_configuration.md#data-and-computation-contracts). It cannot
+establish the real loader length or exercise custom collation.
 
 ## `dl-inspect-dataset`
 
 Prints split sizes and one collated batch preview for the configured dataset.
 
 ```bash
-uv run dl-inspect-dataset --config configs/base.yaml
+uv run dl-inspect-dataset --config experiments/debug.yaml --synthetic
+uv run dl-inspect-dataset --config experiments/debug.yaml --sample-split train
 ```
 
 Useful flags:
 
 - `--config`
 - `--sample-split`
+- `--synthetic` for a generated preview with unknown real split sizes
 
 Notes:
 
@@ -143,7 +194,7 @@ configured executor.
 
 ```bash
 uv run dl-sweep experiments/lr_sweep.yaml
-uv run dl-sweep experiments/lr_sweep.yaml --only "*seed_2025*"
+uv run dl-sweep experiments/lr_sweep.yaml --only "lr_0.001_seed_2025" --preview
 ```
 
 Useful flags:
@@ -192,8 +243,10 @@ Notes:
   rules; the three additional resume flags require a local executor
 - running and unknown jobs remain ineligible for automatic retries and need
   reconciliation with their execution backend
-- `--resume` matches selected runs by their names even if grid order changes;
-  it stops if a selected name is no longer generated or the grid size changes
+- resume uses the saved launch inputs and original selection for new sweeps.
+  Keep the `launch/` directory beside `sweep_tracking.json`. Changing a base
+  config or preset cannot update the saved run inputs. Start a fresh sweep to
+  apply changed inputs
 
 In an interactive sweep using standard local subprocess execution, Ctrl-C opens
 a numbered menu of owned active runs.
@@ -242,11 +295,11 @@ report.
 
 ```bash
 uv run dl-analyze --sweep experiments/lr_sweep.yaml
-uv run dl-analyze --sweep experiments/lr_sweep.yaml --name pareto_eer
+uv run dl-analyze --sweep experiments/lr_sweep.yaml --name pareto_f1
 uv run dl-analyze --sweep experiments/lr_sweep.yaml --compare latest
-uv run dl-analyze --sweep experiments/lr_sweep.yaml --metric test/eer --mode min
+uv run dl-analyze --sweep experiments/lr_sweep.yaml --metric test/f1 --mode max
 uv run dl-analyze --sweep experiments/lr_sweep.yaml \
-  --metric test/eer --mode min \
+  --metric test/f1 --mode max \
   --metric test/accuracy --mode max \
   --rank-method rank-sum
 ```

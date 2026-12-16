@@ -5,6 +5,7 @@ from typing import Any, Dict
 import torch
 from torch.nn import CrossEntropyLoss
 
+from dl_core.contracts import TensorSpec
 from dl_core.core.base_criterion import BaseCriterion
 from dl_core.core.config_metadata import config_field
 from dl_core.core.registry import register_criterion
@@ -22,6 +23,10 @@ class CrossEntropy(BaseCriterion):
             ignore_index: -100         # Optional
             label_smoothing: 0.1       # Optional
     """
+
+    inputs = {"logits": TensorSpec(), "label": TensorSpec()}
+    _legacy_input_pair = ("logits", "label")
+    outputs = {"loss": TensorSpec(shape=())}
 
     CONFIG_FIELDS = [
         config_field(
@@ -65,8 +70,20 @@ class CrossEntropy(BaseCriterion):
         #     f"ignore_index={ignore_index}, label_smoothing={label_smoothing}"
         # )
 
+    def normalization_weight(self, inputs: dict[str, Any]) -> float:
+        """Return the denominator of the mean across non-ignored targets."""
+        labels = inputs["label"].long()
+        valid = labels != self.criterion.ignore_index
+        weights = self.criterion.weight
+        if weights is None:
+            return float(valid.sum().item())
+        return float(weights[labels[valid]].sum().item())
+
     def compute_loss(
-        self, predictions: torch.Tensor, targets: torch.Tensor, **kwargs
+        self,
+        predictions: dict | torch.Tensor,
+        targets: torch.Tensor | None = None,
+        **kwargs: Any,
     ) -> Dict[str, torch.Tensor]:
         """
         Compute cross-entropy loss.
@@ -79,6 +96,12 @@ class CrossEntropy(BaseCriterion):
         Returns:
             Dictionary with 'loss' key containing the cross-entropy loss
         """
+        if isinstance(predictions, dict):
+            predictions, targets = predictions["logits"], predictions["label"]
+            self.validate_inputs(predictions, targets)
+        if targets is None:
+            raise ValueError("CrossEntropy requires a target tensor")
+
         # Ensure targets are long type for cross-entropy
         if targets.dtype != torch.long:
             targets = targets.long()

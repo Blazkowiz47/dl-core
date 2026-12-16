@@ -7,12 +7,15 @@ that can be plugged into the training loop for extensibility.
 
 import logging
 from abc import ABC
+from collections.abc import Mapping
 from typing import Any, Dict, Literal, Optional, TYPE_CHECKING
 
 import torch
 import torch.distributed as dist
 
 from dl_core.core.config_metadata import config_field
+from dl_core.execution.context import current_context, execution_scope
+from dl_core.execution.monitoring import MetricResult, MetricStatus, resolve_metric_key
 
 if TYPE_CHECKING:
     from dl_core.core.base_trainer import EpochTrainer
@@ -24,10 +27,14 @@ else:
     Trainer = Any
 
 
-def _normalize_log_key(key: str) -> str:
-    """Normalize a log key so separator differences still match."""
-
-    return "".join(char for char in key.casefold() if char.isalnum())
+MONITOR_FIELDS = [
+    config_field("min_delta", "float", "Minimum absolute improvement.", default=0.0),
+    config_field("relative_delta", "float", "Minimum improvement as a fraction of the reference magnitude.", default=0.0),
+    config_field("min_count", "int", "Minimum sample count in a single observation.", default=1),
+    config_field("min_observations", "int", "Number of valid observations required before comparison.", default=1),
+    config_field("smoothing", "float | None", "Exponential mean weight of the newest value.", default=None),
+    config_field("invalid_limit", "int | None", "Stop after this many consecutive invalid observations.", default=None),
+]
 
 
 class Callback(ABC):
@@ -38,16 +45,28 @@ class Callback(ABC):
     without modifying the core trainer code.
     """
 
+    scope = "all_ranks"
+    requires_all_ranks = False
+    required_hooks: frozenset[str] = frozenset()
+    use_snapshots = False
     CONFIG_FIELDS = [
         config_field(
             "enabled",
             "bool",
             "Enable or disable this callback without removing it from config.",
             default=True,
-        )
+        ),
+        config_field(
+            "scope", "str", "Run on all_ranks, main_rank or per_rank.", default="all_ranks"
+        ),
+        config_field(
+            "frequency", "int | dict | list | None",
+            "Optional schedule for on_scheduled, independent of lifecycle hooks.",
+            default=None,
+        ),
     ]
 
-    def __init__(self, **kwargs):
+    def __init__(self, **kwargs: Any) -> None:
         """
         Initialize callback.
 
@@ -56,10 +75,29 @@ class Callback(ABC):
         """
         self.params = kwargs
         self.enabled = kwargs.get("enabled", True)
+        self.configure(
+            callback_id=kwargs.get("callback_id", type(self).__name__),
+            scope=kwargs.get("scope"),
+            frequency=kwargs.get("frequency"),
+        )
         self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
         self.trainer: Trainer
 
-    def set_trainer(self, trainer):
+    def configure(
+        self, callback_id: str, scope: str | None = None, frequency: Any = None
+    ) -> None:
+        """Bind the stable instance name and framework dispatch options."""
+        if scope is None:
+            scope = self.scope
+        if scope not in ("all_ranks", "main_rank", "per_rank"):
+            raise ValueError(f"Unknown callback scope {scope!r}")
+        if self.requires_all_ranks and scope != "all_ranks":
+            raise ValueError(f"{callback_id} requires scope all_ranks")
+        self.callback_id = callback_id
+        self.scope = scope
+        self.frequency = frequency
+
+    def set_trainer(self, trainer: Trainer) -> None:
         """
         Set reference to the trainer instance.
 
@@ -79,7 +117,7 @@ class Callback(ABC):
         Returns:
             True if main process or single GPU, False otherwise
         """
-        if self.trainer.accelerator is None:
+        if getattr(self.trainer, "accelerator", None) is None:
             return True
         return self.trainer.accelerator.is_main_process()
 
@@ -108,6 +146,11 @@ class Callback(ABC):
         if not hasattr(self.trainer, "accelerator") or self.trainer.accelerator is None:
             return value
 
+        context = current_context()
+        if self.scope != "all_ranks" or (
+            context is not None and context.callback_scope in ("main_rank", "per_rank")
+        ):
+            raise RuntimeError("Collective metric gathering requires scope all_ranks")
         accelerator = self.trainer.accelerator
         if not hasattr(accelerator, "gather_for_metrics"):
             return value
@@ -117,189 +160,59 @@ class Callback(ABC):
         return averaged.item()
 
     @staticmethod
-    def resolve_log_key(logs: Dict[str, Any], requested_key: str) -> str | None:
+    def resolve_log_key(logs: Mapping[str, Any], requested_key: str) -> str | None:
         """Resolve one requested metric key against available log keys."""
 
-        if requested_key in logs:
-            return requested_key
+        return resolve_metric_key(logs, requested_key)
 
-        normalized_requested = _normalize_log_key(requested_key)
-        matches = [
-            key for key in logs if _normalize_log_key(key) == normalized_requested
-        ]
-        if len(matches) == 1:
-            return matches[0]
-        return None
+    def on_scheduled(self, event: Any) -> None:
+        """Run when the callback's independent schedule becomes due."""
+
+    def on_snapshot(
+        self,
+        split: str,
+        index: int,
+        evaluation_id: str | int,
+        results: Mapping[str, MetricResult],
+    ) -> None:
+        """Consume finalized results with split-prefixed keys once per evaluation."""
 
     def on_training_start(self, logs: Optional[Dict[str, Any]] = None) -> None:
-        """
-        Called at the beginning of training.
-
-        By default, only runs on main process (rank 0) for multi-GPU training.
-        Override with super().on_train_start() to use this behavior.
-
-        Args:
-            logs: Dictionary of logs/metrics (e.g., config, experiment_name)
-        """
-        # Default: Only run on main process
-        if not self.is_main_process():
-            return
+        """Run before the first training event."""
 
     def on_training_end(self, logs: Optional[Dict[str, Any]] = None) -> None:
-        """
-        Called at the end of training.
-
-        By default, only runs on main process (rank 0) for multi-GPU training.
-        Override with super().on_train_end() to use this behavior.
-
-        Args:
-            logs: Dictionary of logs/metrics
-        """
-        # Default: Only run on main process
-        if not self.is_main_process():
-            return
+        """Run at training completion, including failure cleanup."""
 
     def on_training_finalized(self, logs: Optional[Dict[str, Any]] = None) -> None:
-        """
-        Called after trainer finalization and cleanup completes.
-
-        This hook is intended for end-of-run artifact handling that should see the
-        fully finalized run directory, such as complete log files. It runs after
-        accelerator cleanup, so callbacks must not assume distributed
-        synchronization is still available here.
-
-        Args:
-            logs: Dictionary of final run metadata
-        """
-        if not self.is_main_process():
-            return
+        """Run after cleanup with finalized artifacts and no distributed collectives."""
 
     def on_train_start(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """
-        Called at the beginning of each training epoch.
-
-        By default, only runs on main process (rank 0) for multi-GPU training.
-        Override with super().on_train_start() to use this behavior.
-
-        Args:
-            epoch: Current epoch number
-            logs: Dictionary of logs/metrics (e.g., config, experiment_name)
-        """
-        # Default: Only run on main process
-        if not self.is_main_process():
-            return
+        """Run when the training phase begins."""
 
     def on_train_end(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """
-        Called at the end of each training epoch.
-
-        By default, only runs on main process (rank 0) for multi-GPU training.
-        Override with super().on_train_end() to use this behavior.
-
-        Args:
-            epoch: Current epoch number
-            logs: Dictionary of logs/metrics (e.g., train_loss, train_accuracy)
-        """
-        # Default: Only run on main process
-        if not self.is_main_process():
-            return
+        """Run after a training metric window closes."""
 
     def on_test_start(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """
-        Called at the beginning of evaluation.
-
-        By default, only runs on main process (rank 0) for multi-GPU training.
-        Override with super().on_eval_start() to use this behavior.
-
-        Args:
-            epoch: Current epoch number
-            logs: Dictionary of logs/metrics
-        """
-        # Default: Only run on main process
-        if not self.is_main_process():
-            return
+        """Run before testing."""
 
     def on_test_end(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """
-        Called at the end of evaluation.
-
-        By default, only runs on main process (rank 0) for multi-GPU training.
-        Override with super().on_eval_end() to use this behavior.
-
-        Args:
-            epoch: Current epoch number
-            logs: Dictionary of logs/metrics
-        """
-        # Default: Only run on main process
-        if not self.is_main_process():
-            return
+        """Run after testing with finalized scalar logs."""
 
     def on_validation_start(
         self, epoch: int, logs: Optional[Dict[str, Any]] = None
     ) -> None:
-        """
-        Called at the beginning of validation epoch.
-
-        By default, only runs on main process (rank 0) for multi-GPU training.
-        Override with super().on_validation_epoch_start() to use this behavior.
-
-        Args:
-            epoch: Current epoch number
-            logs: Dictionary of logs/metrics
-        """
-        # Default: Only run on main process
-        if not self.is_main_process():
-            return
+        """Run before validation."""
 
     def on_validation_end(
         self, epoch: int, logs: Optional[Dict[str, Any]] = None
     ) -> None:
-        """
-        Called at the end of validation epoch.
-
-        By default, only runs on main process (rank 0) for multi-GPU training.
-        Override with super().on_validation_epoch_end() to use this behavior.
-
-        Args:
-            epoch: Current epoch number
-            logs: Dictionary of logs/metrics
-        """
-        # Default: Only run on main process
-        if not self.is_main_process():
-            return
+        """Run after validation with finalized scalar logs."""
 
     def on_epoch_start(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """
-        Called at the beginning of each epoch.
-
-        By default, runs on ALL processes (no rank filtering).
-        This is because epoch start often involves data refresh which
-        needs to happen on all processes independently.
-
-        Args:
-            epoch: Current epoch number
-            logs: Dictionary of logs/metrics
-        """
-        # Default: Run on all processes (no return)
-        pass
+        """Run at the beginning of a training epoch."""
 
     def on_epoch_end(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """
-        Called at the end of each epoch.
-
-        By default, only runs on main process (rank 0) for multi-GPU training.
-        Override with super().on_epoch_end() to use this behavior.
-
-        Important: If you need to gather metrics across GPUs, call gather_metric()
-        BEFORE calling super().on_epoch_end() since gathering must happen on all processes.
-
-        Args:
-            epoch: Current epoch number
-            logs: Dictionary of logs/metrics (e.g., train_loss, val_loss, metrics)
-        """
-        # Default: Only run on main process
-        if not self.is_main_process():
-            return
+        """Run after an epoch or a legacy iteration reporting window."""
 
     def on_iteration_end(
         self,
@@ -315,7 +228,7 @@ class Callback(ABC):
         cycle: int,
         logs: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Run on every rank before the cycle's train iterator is created.
+        """Run before the cycle's train iterator is created.
 
         Callbacks run in config order. Prepare prefetched data before a
         dataset_refresh callback; inspect the new loader after it.
@@ -326,7 +239,7 @@ class Callback(ABC):
         cycle: int,
         logs: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Run on every rank after exhaustion or the training budget ends.
+        """Run after exhaustion or the training budget ends.
 
         logs['completed'] distinguishes exhaustion from a partial final cycle.
         Accumulated gradients may still be pending at an exhaustion boundary.
@@ -337,65 +250,24 @@ class Callback(ABC):
         batch: int,
         mode: Literal["train", "validation", "test"],
         batch_data: dict,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
-        """
-        Called at the beginning of each batch.
-
-        Args:
-            batch: Current batch number
-            mode: 'train' or 'test'
-            batch_data: The batch data dict
-            **kwargs: Additional keyword arguments
-        """
-        pass
+        """Run before each batch. Validation and test hooks are local only."""
 
     def on_batch_end(
         self,
         batch: int,
         mode: Literal["train", "validation", "test"],
         batch_data: dict,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
-        """
-        Called at the end of each batch.
-
-        Args:
-            batch: Current batch number
-            mode: 'train' or 'test'
-            **kwargs: Additional keyword arguments (e.g., loss, outputs)
-        """
-        pass
+        """Run after each batch. Validation and test hooks are local only."""
 
     def on_checkpoint(self, epoch: int, metrics: Dict[str, Dict[str, float]]) -> None:
-        """
-        Called when a checkpoint is saved.
-
-        By default, only runs on main process (rank 0) for multi-GPU training.
-        Override with super().on_checkpoint() to use this behavior.
-
-        Args:
-            epoch: Current epoch number
-            metrics: Dictionary of current metrics
-        """
-        # Default: Only run on main process
-        if not self.is_main_process():
-            return
+        """Run after a checkpoint has been committed."""
 
     def on_early_stop(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """
-        Called when early stopping is triggered.
-
-        By default, only runs on main process (rank 0) for multi-GPU training.
-        Override with super().on_early_stop() to use this behavior.
-
-        Args:
-            epoch: Current epoch number
-            logs: Dictionary of logs/metrics
-        """
-        # Default: Only run on main process
-        if not self.is_main_process():
-            return
+        """Run when training stops early."""
 
     def on_episode_start(
         self,
@@ -505,7 +377,7 @@ class CallbackList:
     at the appropriate hooks.
     """
 
-    def __init__(self, callbacks: Optional[list] = None):
+    def __init__(self, callbacks: Optional[list[Callback]] = None) -> None:
         """
         Initialize callback list.
 
@@ -516,7 +388,7 @@ class CallbackList:
         self.trainer: Trainer
         self.logger = logging.getLogger(f"{__name__}.{self.__class__.__name__}")
 
-    def set_trainer(self, trainer):
+    def set_trainer(self, trainer: Trainer) -> None:
         """
         Set trainer reference for all callbacks.
 
@@ -535,7 +407,7 @@ class CallbackList:
             callback: Callback instance to add
         """
         self.callbacks.append(callback)
-        if self.trainer:
+        if hasattr(self, "trainer"):
             callback.set_trainer(self.trainer)
 
     def __len__(self) -> int:
@@ -561,386 +433,220 @@ class CallbackList:
         if disabled_tensor.item():
             callback.enabled = False
 
-    def on_training_start(self, logs: Optional[Dict[str, Any]] = None) -> None:
-        """Call on_train_start for all callbacks."""
+    def register_schedules(self, manager: Any) -> None:
+        """Register independent callback schedules in configuration order."""
+        self._scheduled: dict[str, Callback] = {}
         for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            if callback.enabled:
-                try:
-                    callback.on_training_start(logs)
-                except Exception as e:
-                    self._handle_callback_error(callback, "on_training_start", e)
+            callback.use_snapshots = True
+            if callback.frequency is None or not callback.enabled:
+                continue
+            name = f"callback:{callback.callback_id}"
+            if name in self._scheduled:
+                raise ValueError(f"Duplicate callback schedule {name!r}")
+            self._scheduled[name] = callback
+            manager.register(name, callback.frequency)
+
+    def on_scheduled(self, callback_id: str, event: Any) -> None:
+        """Dispatch the single callback selected by the schedule manager."""
+        name = callback_id if callback_id.startswith("callback:") else f"callback:{callback_id}"
+        self._dispatch("on_scheduled", event, selected=self._scheduled[name], required=True)
+
+    def on_snapshot(
+        self,
+        split: str,
+        index: int,
+        evaluation_id: str | int,
+        results: Mapping[str, MetricResult],
+    ) -> None:
+        """Deliver one finalized snapshot before lifecycle logging or recovery."""
+        for key, result in results.items():
+            if result.status == MetricStatus.ERROR:
+                raise RuntimeError(f"Metric {key} failed: {result.reason}")
+        self._dispatch("on_snapshot", split, index, evaluation_id, results, required=True)
+
+    def on_training_start(self, logs: Optional[Dict[str, Any]] = None) -> None:
+        """Dispatch on_training_start in configured order."""
+        self._dispatch("on_training_start", logs)
 
     def on_training_end(
         self,
         logs: Optional[Dict[str, Any]] = None,
         synchronize: bool = True,
     ) -> None:
-        """Call on_train_end for all callbacks."""
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            if callback.enabled:
-                try:
-                    callback.on_training_end(logs)
-                except Exception as e:
-                    self._handle_callback_error(callback, "on_training_end", e)
-            if synchronize:
-                self.trainer.accelerator.wait_for_everyone()
+        """Dispatch on_training_end in configured order."""
+        self._dispatch("on_training_end", logs, local=not synchronize, synchronize=synchronize)
 
     def on_training_finalized(self, logs: Optional[Dict[str, Any]] = None) -> None:
-        """Call on_training_finalized for all callbacks."""
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            if callback.enabled:
-                try:
-                    callback.on_training_finalized(logs)
-                except Exception as e:
-                    self._handle_callback_error(
-                        callback, "on_training_finalized", e
-                    )
+        """Dispatch on_training_finalized in configured order."""
+        self._dispatch("on_training_finalized", logs, local=True)
 
     def on_train_start(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """Call on_train_start for all callbacks."""
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            if callback.enabled:
-                try:
-                    callback.on_train_start(epoch, logs)
-                except Exception as e:
-                    self._handle_callback_error(callback, "on_train_start", e)
+        """Dispatch on_train_start in configured order."""
+        self._dispatch("on_train_start", epoch, logs)
 
     def on_train_end(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """Call on_train_end for all callbacks."""
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            if callback.enabled:
-                try:
-                    callback.on_train_end(epoch, logs)
-                except Exception as e:
-                    self._handle_callback_error(callback, "on_train_end", e)
-            # Synchronize after each callback to prevent rank drift
-            self.trainer.accelerator.wait_for_everyone()
+        """Dispatch on_train_end in configured order."""
+        self._dispatch("on_train_end", epoch, logs, synchronize=True)
 
     def on_test_start(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """Call on_eval_start for all callbacks."""
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            if callback.enabled:
-                try:
-                    callback.on_test_start(epoch, logs)
-                except Exception as e:
-                    self._handle_callback_error(callback, "on_test_start", e)
+        """Dispatch on_test_start in configured order."""
+        self._dispatch("on_test_start", epoch, logs)
 
     def on_test_end(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """Call on_eval_end for all callbacks."""
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            callback_name = callback.__class__.__name__
-
-            # LOG: Track callback enabled status on this rank
-            self.trainer.logger.debug(
-                f"on_test_end: Callback {callback_name} enabled={callback.enabled} for epoch {epoch}"
-            )
-            self.trainer.accelerator.wait_for_everyone()
-            self.trainer.logger.debug(
-                f"on_test_end: All ranks ready, starting callback: {callback_name} for epoch {epoch}"
-            )
-
-            if callback.enabled:
-                try:
-                    callback.on_test_end(epoch, logs)
-                    self.trainer.logger.debug(
-                        f"on_test_end: Finished {callback_name} for epoch {epoch} [SUCCESS]"
-                    )
-                except Exception as e:
-                    self.trainer.logger.debug(
-                        f"on_test_end: Finished {callback_name} for epoch {epoch} [EXCEPTION: {e}]"
-                    )
-                    self._handle_callback_error(callback, "on_test_end", e)
-
-            self.trainer.logger.debug(
-                f"on_test_end: Callback {callback_name} enabled={callback.enabled} for epoch {epoch} ended"
-            )
-            self.trainer.accelerator.wait_for_everyone()
-            self.trainer.logger.debug(
-                f"on_test_end: Callback {callback_name} enabled={callback.enabled} for epoch {epoch} ended"
-            )
+        """Dispatch on_test_end in configured order."""
+        self._dispatch("on_test_end", epoch, logs, synchronize=True)
 
     def on_validation_start(
         self, epoch: int, logs: Optional[Dict[str, Any]] = None
     ) -> None:
-        """Call on_validation_start for all callbacks."""
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            if callback.enabled:
-                try:
-                    callback.on_validation_start(epoch, logs)
-                except Exception as e:
-                    self._handle_callback_error(callback, "on_validation_start", e)
+        """Dispatch on_validation_start in configured order."""
+        self._dispatch("on_validation_start", epoch, logs)
 
     def on_validation_end(
         self, epoch: int, logs: Optional[Dict[str, Any]] = None
     ) -> None:
-        """Call on_validation_end for all callbacks."""
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            if callback.enabled:
-                try:
-                    self.trainer.logger.debug(
-                        f"on_validation_end: Waiting for all ranks BEFORE callback: {callback.__class__.__name__} for epoch {epoch}"
-                    )
-                    self.trainer.accelerator.wait_for_everyone()
-                    self.trainer.logger.debug(
-                        f"on_validation_end: All ranks ready, starting callback: {callback.__class__.__name__} for epoch {epoch}"
-                    )
-                    callback.on_validation_end(epoch, logs)
-                except Exception as e:
-                    self._handle_callback_error(callback, "on_validation_end", e)
+        """Dispatch on_validation_end in configured order."""
+        self._dispatch("on_validation_end", epoch, logs, synchronize=True)
 
     def on_epoch_start(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """Call on_epoch_start for all callbacks."""
-
-        # CRITICAL: Synchronize BEFORE any on_epoch_start callbacks run
-        # This ensures all ranks complete previous epoch's work, including slow
-        # tracker uploads on rank 0,
-        # before DataRefresher's accelerator.prepare() creates hidden barriers
-        self.trainer.logger.debug(
-            f"on_epoch_start: Waiting for all ranks BEFORE callbacks for epoch {epoch}"
-        )
+        """Dispatch on_epoch_start in configured order."""
         self.trainer.accelerator.wait_for_everyone()
-        self.trainer.logger.debug(
-            f"on_epoch_start: All ranks ready, starting callbacks for epoch {epoch}"
-        )
-
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            callback_name = callback.__class__.__name__
-
-            # LOG: Track callback enabled status on this rank
-            self.trainer.logger.debug(
-                f"on_epoch_start: Callback {callback_name} enabled={callback.enabled} for epoch {epoch}"
-            )
-
-            if callback.enabled:
-                try:
-                    self.trainer.logger.debug(
-                        f"on_epoch_start: Calling {callback_name} for epoch {epoch}"
-                    )
-                    callback.on_epoch_start(epoch, logs)
-                    self.trainer.logger.debug(
-                        f"on_epoch_start: Finished {callback_name} for epoch {epoch} [SUCCESS]"
-                    )
-                except Exception as e:
-                    self.trainer.logger.debug(
-                        f"on_epoch_start: Finished {callback_name} for epoch {epoch} [EXCEPTION: {e}]"
-                    )
-                    self._handle_callback_error(callback, "on_epoch_start", e)
-
-                # CRITICAL: Synchronize AFTER each callback completes - OUTSIDE try-catch!
-                # This ensures barrier executes even if callback fails, preventing deadlock
-                self.trainer.logger.debug(
-                    f"on_epoch_start: [INSIDE IF enabled=True] Waiting for all ranks AFTER callback: {callback_name} for epoch {epoch}"
-                )
-                self.trainer.accelerator.wait_for_everyone()
-                self.trainer.logger.debug(
-                    f"on_epoch_start: [INSIDE IF enabled=True] Passed barrier AFTER callback: {callback_name} for epoch {epoch}"
-                )
+        self._dispatch("on_epoch_start", epoch, logs, synchronize=True)
 
     def on_epoch_end(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """Call on_epoch_end for all callbacks."""
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            callback_name = callback.__class__.__name__
-
-            # LOG: Track callback enabled status on this rank
-            self.trainer.logger.debug(
-                f"on_epoch_end: Callback {callback_name} enabled={callback.enabled} for epoch {epoch}"
-            )
-
-            if callback.enabled:
-                try:
-                    self.trainer.logger.debug(
-                        f"on_epoch_end: Calling {callback_name} for epoch {epoch}"
-                    )
-                    callback.on_epoch_end(epoch, logs)
-                    self.trainer.logger.debug(
-                        f"on_epoch_end: Finished {callback_name} for epoch {epoch} [SUCCESS]"
-                    )
-                except Exception as e:
-                    self.trainer.logger.debug(
-                        f"on_epoch_end: Finished {callback_name} for epoch {epoch} [EXCEPTION: {e}]"
-                    )
-                    self._handle_callback_error(callback, "on_epoch_end", e)
-
-                # CRITICAL: Synchronize AFTER each callback completes - OUTSIDE try-catch!
-                # This ensures barrier executes even if callback fails, preventing deadlock
-                self.trainer.logger.debug(
-                    f"on_epoch_end: [INSIDE IF enabled=True] Waiting for all ranks AFTER callback: {callback_name} for epoch {epoch}"
-                )
-                self.trainer.accelerator.wait_for_everyone()
-                self.trainer.logger.debug(
-                    f"on_epoch_end: [INSIDE IF enabled=True] Passed barrier AFTER callback: {callback_name} for epoch {epoch}"
-                )
-
-        # CRITICAL: Synchronize after all on_epoch_end callbacks complete.
-        # This ensures slow tracker uploads on rank 0 finish before other ranks
-        # proceed to the next epoch.
-        self.trainer.logger.debug(
-            f"on_epoch_end: Waiting for all ranks after all callbacks for epoch {epoch}"
-        )
-        self.trainer.accelerator.wait_for_everyone()
-        self.trainer.logger.debug(
-            f"on_epoch_end: All ranks synchronized after epoch {epoch}, proceeding"
-        )
+        """Dispatch on_epoch_end in configured order."""
+        self._dispatch("on_epoch_end", epoch, logs, synchronize=True)
 
     def on_iteration_end(
         self,
         iteration: int,
         logs: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Call iteration-end hooks and keep all ranks on the same window."""
-
-        self._dispatch_indexed_hook(
-            "on_iteration_end",
-            iteration,
-            logs,
-            synchronize=True,
-        )
+        """Dispatch on_iteration_end in configured order."""
+        self._dispatch("on_iteration_end", iteration, logs, synchronize=True)
 
     def on_data_cycle_start(
         self, cycle: int, logs: Optional[Dict[str, Any]] = None
     ) -> None:
-        """Start the same cycle on all ranks; propagate callback failures."""
-        self._dispatch_indexed_hook(
-            "on_data_cycle_start",
-            cycle,
-            logs,
-            synchronize=True,
-            fail_on_error=True,
-        )
+        """Dispatch on_data_cycle_start in configured order."""
+        self.trainer.accelerator.wait_for_everyone()
+        self._dispatch("on_data_cycle_start", cycle, logs, synchronize=True, required=True)
 
     def on_data_cycle_end(
         self, cycle: int, logs: Optional[Dict[str, Any]] = None
     ) -> None:
-        """End the same cycle on all ranks; propagate callback failures."""
-        self._dispatch_indexed_hook(
-            "on_data_cycle_end",
-            cycle,
-            logs,
-            synchronize=True,
-            fail_on_error=True,
-        )
+        """Dispatch on_data_cycle_end in configured order."""
+        self.trainer.accelerator.wait_for_everyone()
+        self._dispatch("on_data_cycle_end", cycle, logs, synchronize=True, required=True)
 
     def on_batch_start(
         self,
         batch: int,
         mode: Literal["train", "validation", "test"],
         batch_data: dict,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
-        """Call on_batch_start for all callbacks."""
-        for callback in self.callbacks:
-            if callback.enabled:
-                try:
-                    callback.on_batch_start(batch, mode, batch_data, **kwargs)
-                except Exception as e:
-                    self._handle_callback_error(callback, "on_batch_start", e)
-            # Skip barrier for batch callbacks to avoid performance issues
+        """Dispatch on_batch_start in configured order."""
+        self._dispatch("on_batch_start", batch, mode, batch_data, local=True, **kwargs)
 
     def on_batch_end(
         self,
         batch: int,
         mode: Literal["train", "validation", "test"],
         batch_data: dict,
-        **kwargs,
+        **kwargs: Any,
     ) -> None:
-        """Call on_batch_end for all callbacks."""
-        for callback in self.callbacks:
-            if callback.enabled:
-                try:
-                    callback.on_batch_end(batch, mode, batch_data, **kwargs)
-                except Exception as e:
-                    self._handle_callback_error(callback, "on_batch_end", e)
-            # Skip barrier for batch callbacks to avoid performance issues
+        """Dispatch on_batch_end in configured order."""
+        self._dispatch("on_batch_end", batch, mode, batch_data, local=True, **kwargs)
 
     def on_checkpoint(self, epoch: int, metrics: Dict[str, Dict[str, float]]) -> None:
-        """Call on_checkpoint for all callbacks."""
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            if callback.enabled:
-                try:
-                    callback.on_checkpoint(epoch, metrics)
-                except Exception as e:
-                    self._handle_callback_error(callback, "on_checkpoint", e)
+        """Dispatch on_checkpoint in configured order."""
+        self._dispatch("on_checkpoint", epoch, metrics)
 
     def on_early_stop(self, epoch: int, logs: Optional[Dict[str, Any]] = None) -> None:
-        """Call on_early_stop for all callbacks."""
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            if callback.enabled:
-                try:
-                    callback.on_early_stop(epoch, logs)
-                except Exception as e:
-                    self._handle_callback_error(callback, "on_early_stop", e)
+        """Dispatch on_early_stop in configured order."""
+        self._dispatch("on_early_stop", epoch, logs)
 
     def on_episode_start(
         self,
         episode: int,
         logs: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Dispatch the RL episode-start hook."""
-        self._dispatch_indexed_hook("on_episode_start", episode, logs)
+        """Dispatch on_episode_start in configured order."""
+        self._dispatch("on_episode_start", episode, logs)
 
     def on_episode_end(
         self,
         episode: int,
         logs: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Dispatch the RL episode-end hook."""
-        self._dispatch_indexed_hook("on_episode_end", episode, logs)
+        """Dispatch on_episode_end in configured order."""
+        self._dispatch("on_episode_end", episode, logs)
 
     def on_update_end(
         self,
         update: int,
         logs: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Dispatch the RL update-end hook."""
-        self._dispatch_indexed_hook("on_update_end", update, logs)
+        """Dispatch on_update_end in configured order."""
+        self._dispatch("on_update_end", update, logs)
 
     def on_evaluation_end(
         self,
         step: int,
         logs: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Dispatch the RL evaluation-end hook."""
-        self._dispatch_indexed_hook("on_evaluation_end", step, logs)
+        """Dispatch on_evaluation_end in configured order."""
+        self._dispatch("on_evaluation_end", step, logs)
 
-    def _dispatch_indexed_hook(
+    def _dispatch(
         self,
-        hook_name: str,
-        index: int,
-        logs: Optional[Dict[str, Any]],
-        *,
+        hook: str,
+        *args: Any,
+        selected: Callback | None = None,
+        local: bool = False,
         synchronize: bool = False,
-        fail_on_error: bool = False,
+        required: bool = False,
+        **kwargs: Any,
     ) -> None:
-        if synchronize and fail_on_error:
-            self.trainer.accelerator.wait_for_everyone()
-        for callback in self.callbacks:
-            self._sync_callback_enabled(callback)
-            if not callback.enabled:
+        """Keep collective participation independent of the hook's rank filter."""
+        callbacks = (selected,) if selected is not None else self.callbacks
+        # Uneven evaluation and failed teardown can leave ranks without a peer.
+        local_only = local and (
+            hook not in ("on_batch_start", "on_batch_end") or args[1] != "train"
+        )
+        for callback in callbacks:
+            if local and getattr(getattr(callback, hook), "__func__", None) is getattr(Callback, hook):
                 continue
+            fail_on_error = required or hook in callback.required_hooks
+            if not local and callback.scope != "per_rank":
+                self._sync_callback_enabled(callback)
+            execute = callback.enabled and (
+                callback.scope != "main_rank" or callback.is_main_process()
+            )
             local_error: Exception | None = None
-            try:
-                getattr(callback, hook_name)(index, logs)
-            except Exception as error:
-                if fail_on_error:
-                    local_error = error
-                else:
-                    self._handle_callback_error(callback, hook_name, error)
+            if execute:
+                try:
+                    method = getattr(callback, hook)
+                    scope = "per_rank" if local_only else callback.scope
+                    if current_context() is None and scope == "all_ranks":
+                        method(*args, **kwargs)
+                    else:
+                        with execution_scope(
+                            component_type="callback",
+                            component_name=callback.callback_id,
+                            callback_scope=scope,
+                            stage_name=hook,
+                        ):
+                            method(*args, **kwargs)
+                except Exception as error:
+                    if fail_on_error:
+                        local_error = error
+                    else:
+                        self._handle_callback_error(callback, hook, error)
             if fail_on_error:
                 failed = local_error is not None
-                if dist.is_available() and dist.is_initialized():
+                if not local and dist.is_available() and dist.is_initialized():
                     failed_tensor = torch.tensor(
                         int(failed),
                         dtype=torch.int32,
@@ -951,13 +657,10 @@ class CallbackList:
                 if failed:
                     detail = str(local_error) if local_error else "another rank failed"
                     raise RuntimeError(
-                        f"Callback {callback.__class__.__name__}.{hook_name} "
-                        f"failed: {detail}"
+                        f"Callback {callback.__class__.__name__}.{hook} failed: {detail}"
                     ) from local_error
-            if synchronize:
+            if synchronize and callback.scope != "per_rank":
                 self.trainer.accelerator.wait_for_everyone()
-        if synchronize:
-            self.trainer.accelerator.wait_for_everyone()
 
     def _handle_callback_error(
         self, callback: Callback, hook_name: str, error: Exception

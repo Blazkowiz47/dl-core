@@ -14,6 +14,7 @@ registrations:
 - datasets
 - executors
 - metric managers
+- metric states
 - metrics
 - optimizers
 - schedulers
@@ -40,6 +41,27 @@ If it finds that project root, it:
 That is why local wrappers in `src/datasets/`, `src/models/`, `src/trainers/`,
 and other component folders register automatically when you run `dl-run` or
 `dl-sweep` from inside the experiment repository.
+
+## Types and instances
+
+A decorator such as `@register_model("resnet_example")` registers an
+implementation. The registry holds that type once. A config can construct
+separate instances from the same registration.
+
+```yaml
+models:
+  teacher: {type: resnet_example, num_classes: 2}
+  student: {type: resnet_example, num_classes: 2}
+```
+
+Access them as `self.models["teacher"]` and `self.models["student"]`.
+Implement the routing in the project trainer and select trainable owners
+explicitly in the optimizer. A name alone does not freeze a teacher.
+
+Import each decorated class in its component package's `__init__.py`.
+For example, import project metric states in `src/metric_states/__init__.py`.
+Keep file scanning, model construction and connections out of module
+initialization. Static checks and synthetic smoke also import these packages.
 
 ## Practical Implication
 

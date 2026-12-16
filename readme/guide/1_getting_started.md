@@ -1,13 +1,9 @@
 # Guide: 1. Getting Started
 
-`dl-core` is not meant to be the place where you keep concrete experiment
-configs and datasets. It is the reusable framework package. The normal workflow
-is:
-
-1. develop and version `dl-core`
-2. create a separate experiment repository with `dl-init`
-3. install `dl-core` into that repository
-4. keep your configs and local wrappers in the experiment repository
+Keep experiment code and data in a separate project. The commands below
+start in the parent of a local `dl-core` checkout and create a sibling
+project called `my-exp`. For an existing project, follow the
+[migration guide](4_migrating_training.md).
 
 ## Step 1: Install the Package Repo
 
@@ -35,27 +31,23 @@ uv run --extra dev pytest
 ## Step 4: Scaffold a Consumer Repository
 
 ```bash
-uv run dl-init --name my-exp --root-dir .
-```
-
-To initialize the current directory in place:
-
-```bash
-uv run dl-init --root-dir .
-```
-
-The generated repository becomes your working area for experiments. That is
-where you edit configs, add local wrappers, and run training jobs.
-
-## Step 5: Validate the Generated Repo
-
-Inside the generated repository:
-
-```bash
+uv run dl-init --name my-exp --root-dir ..
+cd ../my-exp
 uv add --editable ../dl-core
 uv sync
-uv run dl-run --config configs/base.yaml --validate-only
 ```
 
-If that succeeds, your local package plus experiment repo integration is
-working.
+The editable dependency selects the same checkout that generated the
+scaffold. Keep project changes under `my-exp/`.
+
+## Step 5: Check the Generated Repo
+
+```bash
+uv run dl-run --config experiments/debug.yaml --validate-only
+uv run dl-smoke --config experiments/debug.yaml --synthetic
+```
+
+The first command checks configuration and component declarations. The
+second exercises the trainer with generated samples. Neither requires the
+real dataset. Continue with [the dataset and real-data checks](2_creating_an_experiment_repository.md)
+before training.

@@ -1,76 +1,56 @@
 # TLDR: Create and Run an Experiment
 
-The default path is:
+## 1. Create a sibling project
 
-- scaffold a new experiment repository
-- use the generated project-named dataset and trainer wrappers
-- keep or replace the project-owned `ResNetExample` model
-- run locally first
-
-## 1. Create the Experiment Repository
+From a local `dl-core` checkout with the new trainer available, run
 
 ```bash
-uv run dl-init --name my-exp --root-dir .
-cd my-exp
-```
-
-Or, if you are already inside the empty target directory:
-
-```bash
-uv run dl-init --root-dir .
-```
-
-## 2. Install the Experiment Repository
-
-For local development against a sibling checkout of `dl-core`:
-
-```bash
+uv run dl-init --name my-exp --root-dir ..
+cd ../my-exp
 uv add --editable ../dl-core
 uv sync
 ```
 
-## 3. Inspect the Generated Defaults
-
-The scaffold gives you:
-
-- `configs/base.yaml`
-- `configs/base_sweep.yaml`
-- `configs/presets.yaml`
-- `experiments/lr_sweep.yaml`
-- `experiments/experiments.log`
-- `scripts/temporary/test_dataset.py`
-- `scripts/temporary/preview_augmentations.py`
-- `scripts/temporary/test_model.py`
-- `src/datasets/my_exp.py`
-- `src/trainers/my_exp.py`
-- `src/models/resnet_example.py`
-- `src/bootstrap.py`
-- `AGENTS.md`
-- `CLAUDE.md`
-
-## 4. Run Locally
-
-Start with the smoke helpers:
+## 2. Check the generated project without a dataset
 
 ```bash
-cp configs/base.yaml experiments/debug.yaml
-uv run python scripts/temporary/test_dataset.py --config experiments/debug.yaml
-uv run python scripts/temporary/preview_augmentations.py --config experiments/debug.yaml --split train
-uv run python scripts/temporary/test_model.py --config experiments/debug.yaml
-```
-
-The generated trainer counts `iterations` as training batches per rank. The
-image preview is an editable project-local helper, not a framework API.
-
-Then move on to the full commands:
-
-```bash
-uv run dl-run --config configs/base.yaml --validate-only
 uv run dl-run --config experiments/debug.yaml --validate-only
-uv run dl-run --config experiments/debug.yaml
-uv run dl-sweep experiments/lr_sweep.yaml
+uv run dl-smoke --config experiments/debug.yaml --synthetic
 ```
 
-Before running, set `dataset.rdir` to a real dataset or replace the local
-dataset wrapper with a dummy-data implementation for smoke testing. Keep the
-concrete run config under `experiments/`, even for a one-off debug run.
+`experiments/debug.yaml` inherits `configs/base.yaml`. Follow one batch
+from `src/datasets/my_exp.py` to the four steps in `src/trainers/my_exp.py`.
+They call the model in `src/models/resnet_example.py` and the loss in
+`src/criterions/project_cross_entropy.py`. The synthetic check exercises
+the computation with disposable state. File discovery and real transforms
+still need testing.
+
+## 3. Connect real data
+
+Implement file discovery and sample transformation in the dataset wrapper.
+Update `dataset.rdir`, `dataset.classes` and the class counts in the base
+config. Check that transformed samples satisfy the declared keys and shapes.
+
+```bash
+uv run dl-inspect-dataset --config experiments/debug.yaml
+uv run dl-smoke --config experiments/debug.yaml
+uv run dl-sweep experiments/lr_sweep.yaml --preview
+```
+
+The preview lists sweep combinations without launching jobs. The sweep
+uses its own base config, so promote shared settings out of the debug file.
+
+## 4. Run a named experiment
+
+Copy the working overrides within `experiments/` so the relative base path
+stays valid. Check the training budget, evaluation frequencies and output
+name before launching.
+
+```bash
+cp experiments/debug.yaml experiments/baseline.yaml
+uv run dl-run --config experiments/baseline.yaml --validate-only
+uv run dl-run --config experiments/baseline.yaml
+```
+
+See [local components and sweeps](../guide/3_local_components_and_sweeps.md)
+or [migrate an older project](../guide/4_migrating_training.md).

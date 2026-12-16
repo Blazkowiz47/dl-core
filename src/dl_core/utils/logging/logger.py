@@ -1,13 +1,17 @@
+"""Central logging configuration for console and worker file output."""
+
 import logging
 import torch
 import os
 import sys
 import warnings
 
+from dl_core.execution import current_context
 
-def _suppress_third_party_logs():
+
+def _suppress_third_party_logs() -> None:
     """Suppress noisy third-party library logs."""
-    os.environ["NCCL_DEBUG"] = "WARN"
+    os.environ.setdefault("NCCL_DEBUG", "WARN")
     logging.getLogger("azure.storage").setLevel(logging.ERROR)
     logging.getLogger("azure").setLevel(logging.ERROR)
     logging.getLogger("azure.core").setLevel(logging.ERROR)
@@ -100,15 +104,30 @@ class ColoredFormatter(logging.Formatter):
 
 
 class RankFormatter(logging.Formatter):
-    """Formatter that dynamically adds rank information to each log record."""
+    """Prefix emitted records with the active training call or legacy rank."""
 
-    def format(self, record):
-        # Dynamically get rank for each log record
-        is_distributed = (
-            torch.distributed.is_initialized()
-            and torch.distributed.get_world_size() > 1
-        )
-        if is_distributed:
+    def format(self, record: logging.LogRecord) -> str:
+        """Read live counters at formatting time without retaining the context."""
+        context = current_context()
+        # Standalone component calls (including RL) have no ordinary run identity.
+        if context is not None and (
+            context.attempt_id or context.run_id or context.phase or context.state is not None
+        ):
+            fields = []
+            if context.attempt_id:
+                fields.append(f"attempt={context.attempt_id}")
+            if context.phase:
+                fields.append(f"phase={context.phase}")
+            fields.append(f"iteration={context.iteration}")
+            if context.stage_name:
+                fields.append(f"stage={context.stage_name}")
+            if context.component_type or context.component_name:
+                component = ".".join(filter(None, (context.component_type, context.component_name)))
+                fields.append(f"component={component}")
+            if context.invocation:
+                fields.append(f"invocation={context.invocation}")
+            record.rank_info = f"[RANK {context.global_rank}] [{' '.join(fields)}] "
+        elif torch.distributed.is_initialized() and torch.distributed.get_world_size() > 1:
             rank = int(os.environ.get("RANK", "0"))
             record.rank_info = f"[RANK {rank}] "
         else:

@@ -8,10 +8,10 @@ fixed:
   executors: preset:executors.local
 
 grid:
-  optimizers.lr: [0.001, 0.0001]
+  optimizers.classifier.lr: [0.001, 0.0001]
 
 tracking:
-  run_name_template: "lr_{optimizers.lr}"
+  run_name_template: "lr_${optimizers.classifier.lr}"
 
 custom_tags:
   sweep_type: basic_lr

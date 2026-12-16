@@ -7,14 +7,18 @@ across many experiment repositories. It is intended to be the public base
 package, while optional integrations such as Azure are layered on through
 extras and companion extension packages.
 
-Trainers own reusable optimization and rollout loops; experiment repositories
-own and register neural model architectures. `deep-learning-core` deliberately
-does not ship built-in neural networks.
+Trainers own reusable optimization and rollout loops. Experiment repositories
+own and register neural model architectures.
 
-Current public release: `deep-learning-core==0.1.16`.
-Current development version: `0.1.16`.
+**Source checkout.** The ordinary training changes below are unreleased.
+Package metadata still reads `0.1.16`. For an existing project, start with the
+[migration guide](readme/guide/4_migrating_training.md) and check the
+[implementation status](readme/design/implementation-status.md) for verified
+environments and open validation gates. The reinforcement learning trainers
+retain their episode-based lifecycle.
 
-Compatible companion package floors:
+The 0.1.16 companion version ranges are listed below. To exercise unreleased
+integrations, use the matching companion checkouts.
 
 - `deep-learning-azure>=0.0.22,<0.1`
 - `deep-learning-mlflow>=0.0.15,<0.1`
@@ -37,7 +41,14 @@ Previous versions are recorded in the [release history](RELEASES.md).
 
 ## Install
 
-Install from PyPI:
+For the checkout workflow, start in `dl-core/`. The development extra
+includes the test tools and the image dependencies for the example project.
+
+```bash
+uv sync --locked --extra dev
+```
+
+For the published package, install from PyPI.
 
 ```bash
 pip install deep-learning-core
@@ -142,140 +153,132 @@ pip install deep-learning-wandb
 
 ## How a supervised training step works
 
-The trainer chooses which components run and which tensors they receive.
-In the standard classification trainer, the model receives the whole batch.
-Each criterion gets logits and labels, while the metric manager gets
-probabilities and the batch. The trainer sums the losses before backpropagation.
+The generated classification trainer routes `batch_data["image"]` to
+`self.models["classifier"]`. Its `forward_step` passes `logits` and `label` to
+`self.criterions["classification"]` and returns predictions and a scalar
+`loss`. The training step calls `self.backward` inside the optimizer's scope
+and requests an update with `self.optimizer_step("classifier")`. Validation
+and test reuse the forward route without backward or parameter updates.
 
-![The trainer routes a batch through the model, criterions and metric manager, coordinates optimization through the accelerator, and sends logs to callbacks.](readme/training-flow.svg)
+![The trainer routes inputs to the model and criterion, coordinates updates through the accelerator and sends outputs to metrics and callbacks.](readme/training-flow.svg)
 
-The arrows show what passes between components. Metrics can accumulate across
-batches before calculation. The trainer advances an optional scheduler only
-when the optimizer steps.
+The diagram shows a classification example. The trainer chooses which batch
+fields to pass and how to combine multiple objectives. The loop sends step
+outputs and the batch to the generic metric manager, which can use logits or
+probabilities. It accumulates observations separately by split. The generated
+accuracy and F1 values are fractions. Check units before reusing historical
+thresholds. A scheduler follows successful optimizer updates by default.
 
 ## Quick Start
 
+From the `dl-core/` checkout, create a sibling project and use the same local
+source for its commands. This keeps the generated scaffold and runtime in sync
+while the training changes are unreleased.
+
 ```bash
 uv run dl-core list
-uv run dl-init --name my-exp --root-dir .
-```
-
-To initialize the current directory in place, omit `--name`:
-
-```bash
-uv run dl-init --root-dir .
-```
-
-The generated experiment repository is the normal consumer entry point. Inside
-that repository, run `uv sync`, then run:
-
-```bash
-uv run dl-run --config configs/base.yaml --validate-only
-uv run dl-inspect-dataset --config configs/base.yaml
-uv run dl-smoke --config configs/base.yaml
-cp configs/base.yaml experiments/debug.yaml
+uv run dl-init --name my-exp --root-dir ..
+cd ../my-exp
+uv add --editable ../dl-core
 uv run dl-run --config experiments/debug.yaml --validate-only
-uv run dl-run --config experiments/debug.yaml
+uv run dl-smoke --config experiments/debug.yaml --synthetic
 uv run dl-sweep experiments/lr_sweep.yaml --preview
-uv run dl-sweep experiments/lr_sweep.yaml --only "*seed_2025*"
-uv run dl-sweep experiments/lr_sweep.yaml
-uv run dl-analyze --sweep experiments/lr_sweep.yaml
-uv run dl-sync --sweep experiments/lr_sweep.yaml --artifacts
-uv run dl-analyze --sweep experiments/lr_sweep.yaml --name pareto_eer
-uv run dl-analyze --sweep experiments/lr_sweep.yaml --compare latest
-uv run dl-analyze --sweep experiments/lr_sweep.yaml --metric test/eer --mode min
 ```
 
-New local runs use the flattened artifact layout:
+These checks work before you implement the dataset wrapper.
 
-- `dl-run`: `artifacts/runs/<run_name>/...`
-- `artifacts/sweeps/<sweep_name>/<run_name>/...`
+| Command | What it checks |
+|---|---|
+| `dl-run --validate-only` | Checks ordinary training settings, registry metadata, contracts and known conflicts without constructing a model or dataset. Reports deferred checks. |
+| `dl-smoke --synthetic` | Generates deterministic samples from the wrapper's contract, then runs disposable CPU steps for train, validation and test. Reports observed and unobserved routes. Missing metadata is an error. |
+| `dl-sweep --preview` | Resolves and checks the expanded grid, including run names and dispatch fields. Prints a table without creating run files. |
 
-`dl-core` does not create a `latest` symlink for these run directories. Use the
-concrete run directory names directly.
+Use `--split train`, `--split validation` or `--split test` to limit smoke to
+one split. Omitting `--synthetic` reads real data and defaults to train.
+Smoke can perform a real optimizer step on temporary components. It disables
+tracking and callbacks and uses a temporary artifact directory.
 
 ## First Run Workflow
 
-If you are starting from scratch, the minimum path is:
+1. Read `AGENTS.md` and the generated `src/trainers/my_exp.py`. `CLAUDE.md`
+   points to the same guidance. The model is in `src/models/resnet_example.py`
+   and the criterion is in `src/criterions/project_cross_entropy.py`.
+2. Implement file discovery and transforms in `src/datasets/my_exp.py`.
+   Match its sample contract to your data. Set `dataset.rdir`, class order,
+   class counts and image dimensions in `configs/base.yaml`. Set `seed` and
+   `deterministic` there for shared defaults.
+3. Reuse `experiments/debug.yaml`. It already extends `../configs/base.yaml`
+   and overrides the batch size, iteration count and check frequencies.
+   Inspect a real batch and your augmentations before starting a run.
 
 ```bash
-pip install deep-learning-core
-uv run dl-init --name my-exp --root-dir .
-cd my-exp
-uv sync
-```
-
-Then:
-
-1. open these generated files first:
-   - `src/datasets/my_exp.py`
-   - `configs/base.yaml`
-   - `scripts/temporary/test_dataset.py`
-   - `scripts/temporary/preview_augmentations.py`
-   - `scripts/temporary/test_model.py`
-   - `experiments/lr_sweep.yaml`
-   - `AGENTS.md`
-   - `CLAUDE.md`
-2. implement the generated dataset wrapper under `src/datasets/my_exp.py`
-3. adjust `configs/base.yaml` so it points at the dataset/model/trainer you want
-   and set the shared reproducibility defaults you need (`seed` and
-   `deterministic`). Keep concrete single-run configs in `experiments/`,
-   including debug and baseline runs. Reuse `experiments/debug.yaml` while
-   prototyping instead of creating a new YAML for every check.
-4. smoke-check the wrapper and, for image projects, inspect a few augmented
-   training and validation samples before training:
-
-```bash
-cp configs/base.yaml experiments/debug.yaml
+uv run dl-inspect-dataset --config experiments/debug.yaml
 uv run python scripts/temporary/test_dataset.py --config experiments/debug.yaml
 uv run python scripts/temporary/preview_augmentations.py --config experiments/debug.yaml --split train
 uv run python scripts/temporary/preview_augmentations.py --config experiments/debug.yaml --split validation
 uv run python scripts/temporary/test_model.py --config experiments/debug.yaml
+uv run dl-smoke --config experiments/debug.yaml
 ```
 
-The generated trainer uses `IterationTrainer`: `iterations` counts consumed
-training batches per rank, even when gradient accumulation is enabled.
+For a run worth keeping, create `experiments/baseline.yaml` with the following
+contents and add any experiment-specific overrides.
 
-5. start with:
+```yaml
+extends: ../configs/base.yaml
+```
 
 ```bash
-uv run dl-run --config configs/base.yaml --validate-only
-uv run dl-inspect-dataset --config configs/base.yaml
-uv run dl-smoke --config configs/base.yaml
-uv run dl-run --config experiments/debug.yaml --validate-only
-uv run dl-run --config experiments/debug.yaml
+uv run dl-run --config experiments/baseline.yaml --validate-only
+uv run dl-run --config experiments/baseline.yaml
 ```
 
-Create `experiments/debug.yaml` once and edit it in place for dataset, model,
-or protocol checks. Save a named config when a run becomes a distinct experiment
-worth keeping; repeated real runs named `debug` can share an artifact location.
-To update an existing project's generated guidance, run
-`uv run dl-init --refresh-agents --root-dir .`, review the diff, and confirm.
-It replaces only `AGENTS.md`, so review any project-specific or extension notes.
+Use distinct names for independent runs. New local runs write to
+`artifacts/runs/<run_name>/` or `artifacts/sweeps/<sweep_name>/<run_name>/`.
+Use those concrete directories directly. Each run records its configuration
+in stages.
 
-Once that works, move on to:
+| File | Contents |
+|---|---|
+| `config.yaml` | Sanitized original declaration, including inheritance when present |
+| `launch_config.yaml` | Composed launch inputs with any outstanding runtime references |
+| `resolved_config.yaml` | Effective settings after preparing the loaders and resolving the training plan |
+| `config_sources.json` | Source and dependency metadata for configuration values |
+
+In an existing project, `uv run dl-init --root-dir .` adds missing files in
+place. `uv run dl-init --refresh-agents --root-dir .` previews a replacement of
+`AGENTS.md` only. Review the diff before confirming, especially if you have
+project-specific guidance. Neither command migrates your existing trainer.
+
+## Sweep preview and execution
+
+The example sweeps `optimizers.classifier.lr`. Its name template uses
+`lr_${optimizers.classifier.lr}`. Add the varying fields needed to keep names
+unique. A seed suffix is added when the template omits the seed.
+
+The project presets `training.quick`, `training.standard` and `training.long`
+set the generated trainer's budget to 5, 50 and 100 iterations respectively.
+The bundled `standard_training` presets target `trainer.standard.epochs`.
 
 ```bash
 uv run dl-sweep experiments/lr_sweep.yaml --preview
-uv run dl-sweep experiments/lr_sweep.yaml
+uv run dl-sweep experiments/lr_sweep.yaml --only "*seed_2025*"
 uv run dl-analyze --sweep experiments/lr_sweep.yaml
+uv run dl-sync --sweep experiments/lr_sweep.yaml --artifacts
+uv run dl-analyze --sweep experiments/lr_sweep.yaml --compare latest
 uv run dl-analyze --sweep experiments/lr_sweep.yaml \
-  --metric test/eer --mode min \
   --metric test/accuracy --mode max \
+  --metric test/f1 --mode max \
   --rank-method rank-sum
 ```
 
-`dl-sweep --preview` prints the expanded run matrix without creating configs or
-starting runs. Use `--export sweep_preview.csv` or `--export sweep_preview.json`
-when you want to save that expansion for review.
-Use `--only` and `--skip` with glob patterns when you want to execute or
-preview only a subset of generated run names. A later `--resume` retries only
-the runs selected when that sweep started, even if you omit the filters. Run
-names must be unique; include any fields whose changes should define a new run.
-If existing sweep data would be overwritten, a fresh run asks for confirmation
-before writing. Use `--overwrite` for an intentional non-interactive replacement;
-`--resume` keeps the existing tracker. `--dry-run` still writes generated YAML,
-while `--preview` does not.
+`--only` and `--skip` accept glob patterns for preview or launch. Use
+`--export sweep_preview.csv` or `--export sweep_preview.json` to save the
+expansion. `--dry-run` writes generated configs without launching runs.
+A fresh launch saves a snapshot of the selected runs under `launch/` in
+the generated config directory. Resume reads those inputs even if you
+later edit a preset. Use a new sweep for new settings. If existing data
+would be overwritten, a fresh launch requests confirmation. Use
+`--overwrite` only for an intentional non-interactive replacement.
 
 Local sweeps support four mutually exclusive resume modes:
 
@@ -343,77 +346,143 @@ pass `--name`. A matching JSON report is always written next to each Markdown
 report, and `--compare latest` or `--compare v1` compares the current ranking
 against a saved report.
 
-## EMA Checkpoints
-
-When EMA is enabled with `save_in_checkpoint: true`, each checkpoint stores:
-
-- `models_state_dict`: normal model weights for training resume
-- `ema_state_dict`: EMA bookkeeping and shadow-parameter state for trainer-side
-  resume
-- `ema_models_state_dict`: a full drop-in model state dict with EMA parameters
-  and the original model buffers preserved
-
-That means evaluator-side code can load:
-
-- `checkpoint["models_state_dict"]["main"]` for normal weights
-- `checkpoint["ema_models_state_dict"]["main"]` for EMA weights
-
-without needing to reconstruct EMA state manually.
-
-## Post-Training Checkpoint Hooks
-
-After a successful training loop, the trainer lifecycle calls
-`select_checkpoint()` and passes the returned path into
-`post_training(checkpoint_path)`. This hook runs before run-analysis artifacts
-are persisted and before tracking callbacks upload finalized artifacts.
-
-The default `select_checkpoint()` implementation keeps the existing checkpoint
-callback behavior authoritative: it returns final `best.pth` when present,
-falls back to final `latest.pth`, and returns `None` if no checkpoint exists.
-Override `select_checkpoint()` when a project needs custom single- or
-multi-metric model selection, and override `post_training()` for completed-run
-evaluation, export, or report generation.
-
 ## Trainer Lifecycles
 
-New projects and `dl-core add trainer` default to `IterationTrainer`, which
-stops after an exact number of batches. Use `EpochTrainer` explicitly when a
-complete pass over the training loader should define progress:
+`BaseTrainer` owns shared setup, components and default step methods.
+`Trainer(BaseTrainer)` runs the ordinary data loop. `StandardTrainer` uses
+the defaults for a single unambiguous model, criterion and optimizer.
+Generated projects and `dl-core add trainer` subclass `Trainer` and show
+`forward_step`, `train_step`, `validation_step` and `test_step` explicitly.
+Override the route to select inputs for multiple components or combine
+losses. Sequence and adaptive trainers specialize the same loop.
+`EpochTrainer` aliases `Trainer`. `IterationTrainer` remains a compatibility
+entry point for projects using deferred `latest.pth` saves.
+See [Migrating ordinary training](readme/guide/4_migrating_training.md).
+
+Instance names under `models`, `criterions`, `optimizers`, `schedulers`,
+`metric_managers` and `callbacks` are the dictionary keys used at runtime.
+`type` selects the implementation. For example, merge these settings into
+the corresponding sections of the generated `my-exp` config.
 
 ```yaml
+optimizers:
+  classifier:
+    type: adamw
+    models: [classifier]
+    lr: 0.0001
+    gradient_accumulation_steps: 4
+    max_grad_norm: 1.0
+
 trainer:
-  stream_trainer:
-    iterations: 100000
-    log_frequency: 1000
-    validation_frequency: 5000
-    test_frequency: 10000
-    checkpoint_frequency: 5000
+  my_exp:
+    iterations: 100
+    log_frequency: 10
+    validation_frequency: {every: 5, unit: optimizer_steps, optimizer: classifier}
+    test_frequency: 0
+    checkpoint_frequency: 20
+    final_accumulation: flush
 ```
 
-```python
-from dl_core.core import IterationTrainer
+Choose exactly one positive budget. When changing units, remove
+`iterations` from the base config or set it to `null` in the override.
 
+| Budget | What counts |
+|---|---|
+| `iterations` | One consumed training batch per rank. This is the scaffold default. |
+| `epochs` | Completed shared training cycles. Use a finite loader or set `steps_per_epoch` for an unbounded stream. |
+| `optimizer_steps` | Successful updates of the sole optimizer or the specified `reference_optimizer`. Skipped updates do not count. |
 
-class StreamTrainer(IterationTrainer):
-    ...
+Each optimizer accumulates its own contributions across cycles. The trainer
+weights mean losses by logical batch size unless you pass `weight=` to
+`backward`. Per-optimizer accumulation and clipping settings override the
+accelerator defaults. Clipping follows normalization. Use disjoint parameter
+sets or one optimizer with `param_groups`. At the budget limit, `flush` applies
+partial windows and `drop` discards them. An optimizer budget never adds an
+extra reference update.
+
+Integer frequencies count iterations, even with an epoch budget. Zero means
+final-only and `null` disables the operation. Use a mapping for another unit
+or a list for multiple triggers. Overlapping triggers run once. A scheduler's
+`interval` defaults to `optimizer_step`. Other choices are `iteration`,
+`epoch`, `validation` with a monitor, and `manual`.
+
+Validation may run with pending gradients. Each evaluation produces one
+snapshot for logging, monitors and callbacks. Checkpoint selection, early
+stopping and validation schedulers keep independent monitor state. Extra
+validation calls leave the training log window intact.
+
+## Checkpoint selection and recovery
+
+| Goal | File under `final/checkpoints/` | How to use it |
+|---|---|---|
+| Evaluate or export the best model | `best.pth` or `best_<callback_id>.pth` for additional checkpoint callbacks | Load `checkpoint["models_state_dict"]["classifier"]` for the generated classifier. The saved weights match the evaluated parameters, including EMA when used for evaluation. |
+| Resume ordinary training | `latest.json` or a committed `recovery_<id>/manifest.json` | Set `continue_model` under the active trainer to that path. Keep the generation directory and all its rank files together. |
+| Inspect an older experiment | Legacy `latest.pth` or numbered checkpoints | Use the original model keys and the [migration guide](readme/guide/4_migrating_training.md) to identify available state. |
+
+`checkpoint_frequency` schedules a recovery request. Capture can wait for a
+nearby clean boundary or save pending gradients. Saving alone never forces an
+update. The latest pointer advances after the generation is committed.
+Use the top-level `recovery` section to bound deferral and choose synchronous
+writes. Keep at least two generations for fallback.
+
+```yaml
+recovery:
+  keep_last: 2
+  max_delay_iterations: 4
+  max_delay_seconds: 10
+  asynchronous: false
 ```
 
-Every distributed rank consumes one local batch per iteration, so all ranks
-perform the same number of synchronized model updates. Finite loaders restart
-with a new deterministic data cycle after every rank has exhausted one pass.
-Shorter ranks replay their current selection until the shared boundary; these
-repeated batches count toward the iteration budget. A single GPU advances as
-soon as its loader exhausts. Infinite loaders remain in their current cycle.
-Cycle boundaries use actual yielded batches rather than estimated lengths.
-Checkpoints retain the completed iteration, cycle number, cursor including
-replays, world size, and wrapper selection state.
-With gradient accumulation, reporting and checkpoint saves wait for a completed
-optimizer step; a final partial window is stepped before the final report.
+Strict restore checks the configuration, component identities and topology.
+Each configured split needs replayable data, a supported sampler, a
+rewindable map-style loader and `num_workers: 0`. The scaffold leaves
+`recovery_capability()` undeclared.
+Return `"exact"` or `"replayable"` only after verifying that the wrapper
+reproduces the next samples and transformations on restore.
+A recorded cursor alone cannot reconstruct arbitrary streams, worker RNG
+or prefetched data. The [implementation status](readme/design/implementation-status.md)
+details remaining recovery and hardware tests.
 
-`BaseTrainer` is no longer part of the API. Existing epoch-based subclasses
-should import `EpochTrainer`; switching a project to iteration-based training
-also requires replacing `epochs` with `iterations` and choosing iteration
-frequencies.
+### EMA Checkpoints
+
+Recovery captures trainer EMA state when enabled. Legacy full `.pth` exports
+with `ema.save_in_checkpoint: true` include `ema_state_dict` and
+`ema_models_state_dict` alongside `models_state_dict`. Use the key matching
+the original model instance, often `main` in older projects. The selected
+weights file already contains the evaluated parameters.
+
+### Post-Training Checkpoint Hooks
+
+On success the trainer calls `post_training(checkpoint_path)` with the result
+of `select_checkpoint()` before persisting run analysis and finalizing
+tracking. The default looks for `best.pth`, then a legacy `latest.pth`, and
+can return `None`. Override it to select another monitor's weights.
+
+## Diagnose a training attempt
+
+Ordinary runs record rank-local events under
+`diagnostics/attempt_<id>/ranks/rank_<global_rank>/` in the run directory.
+Pass one attempt directory to the offline report command.
+
+```bash
+uv run dl-core diagnostics report artifacts/runs/baseline/diagnostics/attempt_123
+```
+
+Replace `attempt_123` with the recorded attempt name. Open `report.html`
+to check the first observed incompatible collective, last entered operations,
+missing ranks and coverage gaps. Profiles include timings and an
+`execution_graph.html` view of observed calls. Sampled graphs can miss
+branches. Set `diagnostics: {profile: false}` to keep recording without
+profiling or `diagnostics: false` to disable both. The `compact` and
+`delete` actions operate on a single attempt's diagnostics. See the
+[diagnostics settings](readme/technical/1_configuration.md#diagnostics-and-profiling).
+
+On the [integrated CPU benchmark](readme/design/implementation-status.md#cost-of-the-default-diagnostics),
+default recording and profiling added 15.5% on wide steps and 120.9% on tiny
+steps. Measure the cost on your workload before comparing throughput across
+runs with different diagnostic settings.
+
+## Scaffold integrations
 
 If Azure support is installed, `uv run dl-init --with-azure` will
 also scaffold Azure-ready config placeholders and `azure-config.json`.
@@ -451,7 +520,7 @@ Common local component scaffolds:
 ```bash
 uv run dl-core add model MyResNet
 uv run dl-core add trainer MyTrainer
-uv run dl-core add trainer EpochTrainer --base epochtrainer
+uv run dl-core add trainer TextTrainer --base sequencetrainer
 uv run dl-core add trainer MyPolicy --base rltrainer
 uv run dl-core add callback MyMetrics
 uv run dl-core add metric_manager MyManager
@@ -461,13 +530,17 @@ uv run dl-core add optimizer MyOptimizer
 uv run dl-core add scheduler MyScheduler
 uv run dl-core add criterion MyLoss
 uv run dl-core add augmentation MyAugmentation
-uv run dl-core add metric MyMetric
+uv run dl-core add metric_state sample_count
+uv run dl-core add metric error_rate
 uv run dl-core add executor MyExecutor
 ```
 
-Default-base scaffolds for augmentations, metrics, metric managers,
-criterions, models, and executors now start with ready-to-edit method stubs
-instead of empty wrapper subclasses.
+The `sample_count` state sums counts from `batch.label`. The separate
+`error_rate` metric reads `classification.matrix` and returns
+`misclassification_rate`. Add `error_rate` to the generic manager's
+`metrics` list to use it. For trainer scaffolding the old
+`--base epochtrainer` and `--base iterationtrainer` flags both select
+`Trainer`. The active budget determines when that trainer stops.
 
 See [Local Components and Sweeps](readme/guide/3_local_components_and_sweeps.md)
 for component implementation rules and the recommended `compute_forward()`
@@ -550,9 +623,9 @@ uv run dl-core add optimizer AdamwWrapper --base adamw
 uv run dl-core add scheduler CosineWrapper --base cosine
 ```
 
-Built-in callbacks include `dataset_refresh`, which rebuilds selected dataset
-splits at epoch boundaries by default. With `IterationTrainer`, opt into
-rebuilding at data-cycle boundaries:
+The built-in `dataset_refresh` callback rebuilds selected splits at epoch
+start by default. To refresh on a shared training cycle, including a resumed
+partial cycle, configure the data-cycle trigger.
 
 ```yaml
 callbacks:
@@ -653,17 +726,19 @@ Positive-weight sources are passed to WebDataset `RandomMix`. The weights are
 probabilistic rather than an exact within-batch composition and are most useful
 with a resampled iteration-based training stream.
 
-For finite iterable streams, `EpochTrainer` stops training at the shortest rank's
-last shared batch by default; longer ranks leave their remaining tail unused.
-`IterationTrainer` covers longer ranks by replaying shorter ranks within the
-same cycle, and also supports resampled or endless training streams. A rank
-with no valid training batches fails consistently across ranks. Empty collated
-batches from skipped transforms do not advance the iteration or cycle cursor.
-Validation and test instead process every valid shard sample, even when a rank
-has no batches. Use metric-manager `gather` mode for uneven evaluation; a
-rank-average metric is rejected when sample counts differ. Models and batch
-callbacks should not perform their own distributed collectives during
-evaluation.
+With `Trainer`, each rank consumes one local batch per iteration. Shorter
+training ranks replay their current selection until every rank has completed
+a pass. Replayed batches count toward the budget. An endless stream needs an
+explicit boundary to advance the cycle. A rank without any valid training
+batches fails the shared run. Empty batches from skipped transforms advance
+neither the iteration count nor the cycle cursor.
+
+Validation and test consume the available samples without replay or padding.
+The generic metric manager combines compatible state reductions and gathers
+observations when required. A rank may have zero observations. For the legacy
+standard manager use `gather` mode with unequal counts. Keep custom distributed
+collectives out of per-batch evaluation code because ranks may make different
+numbers of calls.
 
 Missing grouped members raise by default. With `strict_pairs: false`, those
 samples are skipped with a warning, so realized sample counts may differ from
@@ -769,8 +844,11 @@ dataset and workers are in use. See
 
 ## Documentation
 
-- [Documentation Index](https://github.com/Blazkowiz47/dl-core/tree/master/readme)
-- [Proposed training architecture](readme/design/training-architecture.md),
+- [Documentation index](readme/README.md)
+- [Migrating ordinary training](readme/guide/4_migrating_training.md)
+- [Implementation status and limits](readme/design/implementation-status.md)
+- [Baseline fixtures and measurements](readme/design/baseline.md)
+- [Training architecture](readme/design/training-architecture.md),
   [implementation backlog](readme/design/implementation-backlog.md) and
   [benchmark plan](readme/design/benchmarks.md)
 - [GitHub Repository](https://github.com/Blazkowiz47/dl-core)

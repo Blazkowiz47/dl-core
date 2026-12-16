@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 from typing import Any, BinaryIO, TYPE_CHECKING
+from uuid import uuid4
 
 import psutil
 
@@ -269,10 +270,18 @@ class LocalSupervisor:
             log_dir = Path(metadata["artifact_dir"]) / "final" / "logs"
             log_dir.mkdir(parents=True, exist_ok=True)
             output_log = (log_dir / "sweep.log").open("ab", buffering=0)
+            environment = {**os.environ, "PYTHONUNBUFFERED": "1"}
+            if not environment.get("DL_CORE_ATTEMPT_ID") and (
+                "torch.distributed.run" in command or Path(command[0]).name == "torchrun"
+            ):
+                # All ranks inherit one fresh identity without changing replay inputs.
+                attempt = uuid4().hex
+                environment["DL_CORE_ATTEMPT_ID"] = attempt
+                environment["DL_CORE_AUTO_ATTEMPT_ID"] = attempt
             process = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT, start_new_session=True,
-                env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                env=environment,
             )
             run = LocalRun(index, config_path, process, metadata, output_log)
             # Register ownership before any pipe operation that might fail.

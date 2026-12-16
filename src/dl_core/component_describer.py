@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 import inspect
 import json
 from importlib import import_module
@@ -11,6 +11,7 @@ from typing import Any
 import yaml
 
 from dl_core import load_builtin_components, load_local_components
+from dl_core.contracts import TensorInput
 from dl_core.core import (
     ACCELERATOR_REGISTRY,
     AUGMENTATION_REGISTRY,
@@ -24,6 +25,7 @@ from dl_core.core import (
     METRIC_MANAGER_REGISTRY,
     METRICS_SOURCE_REGISTRY,
     METRIC_REGISTRY,
+    METRIC_STATE_REGISTRY,
     MODEL_REGISTRY,
     OPTIMIZER_REGISTRY,
     BIOMETRIC_PREPROCESSOR_REGISTRY,
@@ -45,6 +47,7 @@ _COMPONENT_REGISTRIES: dict[str, ComponentRegistry] = {
     "executor": EXECUTOR_REGISTRY,
     "face_detector": FACE_DETECTOR_REGISTRY,
     "metric": METRIC_REGISTRY,
+    "metric_state": METRIC_STATE_REGISTRY,
     "metric_manager": METRIC_MANAGER_REGISTRY,
     "metrics_source": METRICS_SOURCE_REGISTRY,
     "model": MODEL_REGISTRY,
@@ -83,6 +86,10 @@ _DESCRIBE_TYPE_ALIASES = {
     "facedetectors": "face_detector",
     "metric": "metric",
     "metrics": "metric",
+    "metric_state": "metric_state",
+    "metric_states": "metric_state",
+    "metricstate": "metric_state",
+    "metricstates": "metric_state",
     "metric_manager": "metric_manager",
     "metric_managers": "metric_manager",
     "metricmanager": "metric_manager",
@@ -237,6 +244,21 @@ def format_description(description: dict[str, Any]) -> str:
     for doc_line in docstring.splitlines():
         lines.append(f"  {doc_line}")
 
+    contracts = description.get("contracts")
+    if contracts:
+        lines.extend(["", "Contracts:"])
+        for name, declaration in contracts.items():
+            kind = declaration["kind"]
+            if kind == "mapping":
+                details = ", ".join(declaration["keys"]) or "(no required keys)"
+            elif kind == "tensor":
+                details = "TensorInput (single tensor)"
+            elif kind == "dynamic":
+                details = "dynamic (keys require runtime resolution)"
+            else:
+                details = "(none declared)"
+            lines.append(f"  {name}: {details}")
+
     lines.extend(["", "Config fields:"])
     config_fields = description["config_fields"]
     if not config_fields:
@@ -375,6 +397,8 @@ def _describe_class(
         except OSError:
             source_line = None
 
+    config_fields = _collect_config_fields(cls)
+    contracts = _collect_contracts(cls, component_type)
     return {
         "component_type": component_type,
         "requested_name": requested_name,
@@ -387,12 +411,14 @@ def _describe_class(
         "constructor_signature": constructor_signature,
         "inheritance": [_qualified_base_name(base) for base in cls.__mro__],
         "docstring": inspect.getdoc(cls),
-        "config_fields": _collect_config_fields(cls),
+        "contracts": contracts,
+        "config_fields": config_fields,
         "config_example": _build_config_example(
             component_type,
             requested_name,
             registered_names,
-            _collect_config_fields(cls),
+            config_fields,
+            contracts,
         ),
         "properties": _collect_properties(cls),
         "class_attributes": _collect_class_attributes(cls),
@@ -405,6 +431,47 @@ def _describe_class(
             )
         ],
     }
+
+
+def _collect_contracts(cls: type[Any], component_type: str) -> dict[str, dict[str, Any]]:
+    """Read inherited declarations without running constructors or descriptors."""
+    members: dict[str, Any] = {}
+    for base in reversed(cls.__mro__):
+        members.update(vars(base))
+
+    is_state = component_type == "metric_state" or (
+        component_type == "class" and "bindings" in members and "reductions" in members
+    )
+    if is_state or component_type == "metric":
+        members["inputs"] = members.get("bindings")
+    if is_state:
+        outputs = members.get("outputs")
+        if outputs is None or (isinstance(outputs, (tuple, list)) and not outputs):
+            members["outputs"] = members.get("reductions")
+    if "output_keys" in members:
+        members.setdefault("outputs", members["output_keys"])
+
+    contracts: dict[str, dict[str, Any]] = {}
+    for name in ("inputs", "outputs", "batch_outputs"):
+        if name not in members:
+            continue
+        declaration = members[name]
+        if declaration is None:
+            contracts[name] = {"kind": "undeclared"}
+        elif isinstance(declaration, TensorInput):
+            contracts[name] = {"kind": "tensor"}
+        elif isinstance(declaration, (Mapping, list, tuple, set)) and all(
+            isinstance(key, str) for key in declaration
+        ):
+            keys = sorted(declaration) if isinstance(declaration, set) else list(declaration)
+            if is_state and name == "outputs":
+                for method in members.values():
+                    if inspect.isfunction(method):
+                        keys.extend(getattr(method, "state_outputs", ()))
+            contracts[name] = {"kind": "mapping", "keys": keys}
+        else:
+            contracts[name] = {"kind": "dynamic"}
+    return contracts
 
 
 def _collect_properties(cls: type[Any]) -> list[dict[str, str | None]]:
@@ -465,6 +532,7 @@ def _build_config_example(
     requested_name: str,
     registered_names: list[str],
     config_fields: list[dict[str, Any]],
+    contracts: dict[str, dict[str, Any]],
 ) -> str | None:
     """Build a minimal YAML snippet for directly configurable component types."""
     component_name = registered_names[0] if registered_names else requested_name
@@ -477,21 +545,57 @@ def _build_config_example(
     elif component_type == "executor":
         payload = {"executor": {"name": component_name, **field_values}}
     elif component_type == "model":
-        payload = {"models": {component_name: field_values}}
+        payload = {"models": {"classifier": {"type": component_name, **field_values}}}
     elif component_type == "trainer":
+        if any(field["name"] == "iterations" for field in config_fields) and not (
+            {"epochs", "iterations", "optimizer_steps"} & field_values.keys()
+        ):
+            field_values["iterations"] = 100
         payload = {"trainer": {component_name: field_values}}
     elif component_type == "criterion":
-        payload = {"criterions": {component_name: field_values}}
+        payload = {"criterions": {"classification": {"type": component_name, **field_values}}}
     elif component_type == "metric_manager":
-        payload = {"metric_managers": {component_name: field_values}}
+        if component_name == "generic":
+            field_values["metrics"] = ["accuracy", "f1"]
+        payload = {"metric_managers": {"classification": {"type": component_name, **field_values}}}
+    elif component_type in {"metric", "metric_state"}:
+        manager: dict[str, Any] = {"type": "generic"}
+        if component_type == "metric_state":
+            manager["states"] = {component_name: {"type": component_name, **field_values}}
+            manager["metrics"] = {
+                "classification": ["accuracy", "f1"],
+                "roc": ["auroc"],
+            }.get(component_name, ["<required>"])
+        else:
+            if not all(contracts.get(key, {}).get("keys") for key in ("inputs", "outputs")):
+                return None
+            manager["metrics"] = {component_name: {"type": component_name, **field_values}}
+        payload = {"metric_managers": {"classification": manager}}
     elif component_type == "episode_manager":
         payload = {"episode_managers": {component_name: field_values}}
     elif component_type == "callback":
-        payload = {"callbacks": {component_name: field_values}}
+        payload = {"callbacks": {component_name: {"type": component_name, **field_values}}}
     elif component_type == "optimizer":
-        payload = {"optimizers": {"name": component_name, **field_values}}
+        payload = {
+            "optimizers": {
+                "classifier": {"type": component_name, "models": ["classifier"], **field_values}
+            }
+        }
     elif component_type == "scheduler":
-        payload = {"schedulers": {"name": component_name, **field_values}}
+        # The directly registered PyTorch schedulers have no CONFIG_FIELDS.
+        options = {
+            "cosine": {"T_max": 50},
+            "step": {"step_size": 10},
+            "onecycle": {"max_lr": 0.001, "total_steps": "${runtime.total_optimizer_steps}"},
+            "plateau": {"interval": "validation", "monitor": "validation/accuracy", "mode": "max"},
+        }.get(component_name, {})
+        payload = {
+            "schedulers": {
+                "decay": {
+                    "type": component_name, "optimizer": "classifier", **options, **field_values
+                }
+            }
+        }
     elif component_type == "augmentation":
         payload = {"dataset": {"augmentation": {component_name: field_values}}}
     elif component_type == "sampler":

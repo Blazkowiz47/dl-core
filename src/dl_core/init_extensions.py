@@ -9,7 +9,10 @@ import logging
 from pathlib import Path
 import re
 import sys
+from textwrap import indent
 from typing import Any
+
+import yaml
 
 from dl_core.core.registry import COMPONENT_REGISTRIES
 
@@ -55,6 +58,108 @@ class ScaffoldContext:
     def set_file(self, relative_path: str | Path, content: str) -> None:
         """Add or replace a generated file."""
         self.files[Path(relative_path)] = content
+
+    def merge_config(
+        self,
+        relative_path: str | Path,
+        updates: dict[str, Any],
+        *,
+        overwrite: bool = False,
+    ) -> None:
+        """Merge YAML defaults, preserving existing values, order and comments."""
+        content = self.get_file(relative_path)
+        root = yaml.compose(content, Loader=yaml.SafeLoader)
+        if root is None:
+            rendered = yaml.safe_dump(updates, sort_keys=False)
+            self.set_file(relative_path, content + "\n" + rendered)
+            return
+        # Use parsed node spans to edit only the changed values. Re-serializing
+        # the document with safe_dump would discard the project's comments.
+        edits: list[tuple[int, int, str]] = []
+
+        def merge(node: yaml.Node, additions: dict[str, Any], path: str) -> None:
+            if not isinstance(node, yaml.MappingNode):
+                raise ValueError(f"Expected a mapping at {path}")
+            if any(not isinstance(key, yaml.ScalarNode) for key, _ in node.value):
+                raise ValueError(f"Expected simple keys at {path}")
+            children = {key.value: value for key, value in node.value}
+            if len(children) != len(node.value):
+                raise ValueError(f"Duplicate keys at {path}")
+            missing = {}
+            for name, value in additions.items():
+                child = children.get(name)
+                if child is None:
+                    missing[name] = value
+                elif isinstance(value, dict) and child.tag != "tag:yaml.org,2002:null":
+                    merge(child, value, f"{path}.{name}")
+                elif overwrite or isinstance(value, dict):
+                    rendered = yaml.safe_dump(value, default_flow_style=True, sort_keys=False)
+                    rendered = rendered.removesuffix("...\n").rstrip()
+                    start, end = child.start_mark.index, child.end_mark.index
+                    edits.append((start, end, (" " if start == end else "") + rendered))
+            if not missing:
+                return
+            if node.flow_style:
+                rendered = yaml.safe_dump(missing, default_flow_style=True, sort_keys=False)
+                position = (
+                    node.value[-1][1].end_mark.index
+                    if node.value else node.start_mark.index + 1
+                )
+                addition = (", " if node.value else "") + rendered.strip()[1:-1]
+            else:
+                position = node.end_mark.index - node.end_mark.column
+                if node.end_mark.index == len(content):
+                    position = len(content)
+                addition = indent(
+                    yaml.safe_dump(missing, sort_keys=False), " " * node.start_mark.column
+                )
+                if position and content[position - 1] != "\n":
+                    addition = "\n" + addition
+            edits.append((position, position, addition))
+
+        merge(root, updates, str(relative_path))
+        # Nested block mappings can end at the same index as their parent.
+        # Insert the parent's defaults first so the child remains indented.
+        for start, end, replacement in reversed(sorted(edits, key=lambda edit: edit[0])):
+            content = content[:start] + replacement + content[end:]
+        yaml.safe_load(content)
+        self.set_file(relative_path, content)
+
+    def add_callback(self, instance_id: str, callback_type: str, **options: Any) -> None:
+        """Add a named callback without repurposing an existing instance."""
+        if not instance_id or not callback_type or "type" in options:
+            raise ValueError("Supply a callback instance ID and one callback type")
+        path = "configs/base.yaml"
+        config = yaml.safe_load(self.get_file(path)) or {}
+        if not isinstance(config, dict):
+            raise ValueError(f"Expected a mapping at {path}")
+        callbacks = config.get("callbacks") or {}
+        if not isinstance(callbacks, dict):
+            raise ValueError(f"Expected a mapping at {path}.callbacks")
+        current = callbacks.get(instance_id) or {}
+        if not isinstance(current, dict) or (
+            instance_id in callbacks
+            and current.get("type", current.get("name", instance_id)) != callback_type
+        ):
+            raise ValueError(f"Conflicting callback type for callbacks.{instance_id}")
+        self.merge_config(
+            path, {"callbacks": {instance_id: {"type": callback_type, **options}}}
+        )
+
+    def set_tracking(self, backend: str, **options: Any) -> None:
+        """Configure a single sweep backend and supply its missing defaults."""
+        path = "configs/base_sweep.yaml"
+        config = yaml.safe_load(self.get_file(path)) or {}
+        if not isinstance(config, dict):
+            raise ValueError(f"Expected a mapping at {path}")
+        tracking = config.get("tracking") or {}
+        if not isinstance(tracking, dict):
+            raise ValueError(f"Expected a mapping at tracking in {path}")
+        if tracking.get("backend") not in (None, backend):
+            raise ValueError("Sweep tracking backend is already configured")
+        if "backend" in tracking and tracking["backend"] is None:
+            self.merge_config(path, {"tracking": {"backend": backend}}, overwrite=True)
+        self.merge_config(path, {"tracking": {"backend": backend, **options}})
 
     def replace_in_file(self, relative_path: str | Path, old: str, new: str) -> None:
         """Replace text inside a generated file."""

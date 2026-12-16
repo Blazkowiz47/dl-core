@@ -1,0 +1,493 @@
+{
+  "run_id": "07dbb64e-1f91-4ab7-a0a2-46009df8c2a9",
+  "command": "uv run --offline --no-sync python scripts/benchmark_scheduling.py",
+  "git_head": "40a842940cea2fdb91b153b4374e94ca2af9799c",
+  "scheduling_sha256": "9f4316124c2cfbda99c5b74e5674fbfc91d0fec9379b8053f3fd7c1be4bb6ae9",
+  "platform": "Linux-6.8.0-147-generic-x86_64-with-glibc2.39",
+  "python": "3.11.13",
+  "device": "cpu",
+  "threads": 1,
+  "world_size": 1,
+  "workers": 0,
+  "generator": "Consecutive iterations from 1, epoch held at 0, no RNG or I/O",
+  "baseline": "Empty ScheduleManager, same counter and dispatch loop",
+  "steps": 5000,
+  "warmup_steps": 200,
+  "repeats": 5,
+  "warmup": {
+    "disabled": {
+      "setup_ns": 10000,
+      "elapsed_ns": 54369,
+      "step_ns": 271.845,
+      "expected": 0,
+      "events": 0
+    },
+    "iterations_1": {
+      "setup_ns": 46871,
+      "elapsed_ns": 183319,
+      "step_ns": 916.595,
+      "expected": 200,
+      "events": 200
+    },
+    "iterations_10": {
+      "setup_ns": 141991,
+      "elapsed_ns": 1290475,
+      "step_ns": 6452.375,
+      "expected": 2000,
+      "events": 2000
+    },
+    "iterations_100": {
+      "setup_ns": 1169569,
+      "elapsed_ns": 13797580,
+      "step_ns": 68987.9,
+      "expected": 20000,
+      "events": 20000
+    },
+    "epochs_1": {
+      "setup_ns": 24317,
+      "elapsed_ns": 62347,
+      "step_ns": 311.735,
+      "expected": 0,
+      "events": 0
+    },
+    "epochs_10": {
+      "setup_ns": 127089,
+      "elapsed_ns": 63454,
+      "step_ns": 317.27,
+      "expected": 0,
+      "events": 0
+    },
+    "epochs_100": {
+      "setup_ns": 1092115,
+      "elapsed_ns": 67660,
+      "step_ns": 338.3,
+      "expected": 0,
+      "events": 0
+    }
+  },
+  "raw": {
+    "disabled": [
+      {
+        "repeat": 0,
+        "position": 0,
+        "setup_ns": 3749,
+        "elapsed_ns": 1131195,
+        "step_ns": 226.239,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 0.0
+      },
+      {
+        "repeat": 1,
+        "position": 6,
+        "setup_ns": 2194,
+        "elapsed_ns": 1070151,
+        "step_ns": 214.0302,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 0.0
+      },
+      {
+        "repeat": 2,
+        "position": 5,
+        "setup_ns": 2232,
+        "elapsed_ns": 1122069,
+        "step_ns": 224.4138,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 0.0
+      },
+      {
+        "repeat": 3,
+        "position": 4,
+        "setup_ns": 2035,
+        "elapsed_ns": 1049504,
+        "step_ns": 209.9008,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 0.0
+      },
+      {
+        "repeat": 4,
+        "position": 3,
+        "setup_ns": 1993,
+        "elapsed_ns": 1096195,
+        "step_ns": 219.239,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 0.0
+      }
+    ],
+    "iterations_1": [
+      {
+        "repeat": 0,
+        "position": 1,
+        "setup_ns": 19913,
+        "elapsed_ns": 4282239,
+        "step_ns": 856.4478,
+        "expected": 5000,
+        "events": 5000,
+        "overhead_percent": 278.55886916048956
+      },
+      {
+        "repeat": 1,
+        "position": 0,
+        "setup_ns": 18323,
+        "elapsed_ns": 4233691,
+        "step_ns": 846.7382,
+        "expected": 5000,
+        "events": 5000,
+        "overhead_percent": 295.61622612136046
+      },
+      {
+        "repeat": 2,
+        "position": 6,
+        "setup_ns": 18300,
+        "elapsed_ns": 4259361,
+        "step_ns": 851.8722,
+        "expected": 5000,
+        "events": 5000,
+        "overhead_percent": 279.5988481991749
+      },
+      {
+        "repeat": 3,
+        "position": 5,
+        "setup_ns": 23886,
+        "elapsed_ns": 4255717,
+        "step_ns": 851.1434,
+        "expected": 5000,
+        "events": 5000,
+        "overhead_percent": 305.49793045095595
+      },
+      {
+        "repeat": 4,
+        "position": 4,
+        "setup_ns": 17377,
+        "elapsed_ns": 4256519,
+        "step_ns": 851.3038,
+        "expected": 5000,
+        "events": 5000,
+        "overhead_percent": 288.2994357755691
+      }
+    ],
+    "iterations_10": [
+      {
+        "repeat": 0,
+        "position": 2,
+        "setup_ns": 122957,
+        "elapsed_ns": 32905759,
+        "step_ns": 6581.1518,
+        "expected": 50000,
+        "events": 50000,
+        "overhead_percent": 2808.937804710947
+      },
+      {
+        "repeat": 1,
+        "position": 1,
+        "setup_ns": 127835,
+        "elapsed_ns": 32760650,
+        "step_ns": 6552.13,
+        "expected": 50000,
+        "events": 50000,
+        "overhead_percent": 2961.3109738719113
+      },
+      {
+        "repeat": 2,
+        "position": 0,
+        "setup_ns": 119183,
+        "elapsed_ns": 32921220,
+        "step_ns": 6584.244,
+        "expected": 50000,
+        "events": 50000,
+        "overhead_percent": 2833.974648617866
+      },
+      {
+        "repeat": 3,
+        "position": 6,
+        "setup_ns": 115753,
+        "elapsed_ns": 32686879,
+        "step_ns": 6537.3758,
+        "expected": 50000,
+        "events": 50000,
+        "overhead_percent": 3014.507329176449
+      },
+      {
+        "repeat": 4,
+        "position": 5,
+        "setup_ns": 120210,
+        "elapsed_ns": 32519452,
+        "step_ns": 6503.8904,
+        "expected": 50000,
+        "events": 50000,
+        "overhead_percent": 2866.5754724296316
+      }
+    ],
+    "iterations_100": [
+      {
+        "repeat": 0,
+        "position": 3,
+        "setup_ns": 1097632,
+        "elapsed_ns": 363948402,
+        "step_ns": 72789.6804,
+        "expected": 500000,
+        "events": 500000,
+        "overhead_percent": 32073.798681924865
+      },
+      {
+        "repeat": 1,
+        "position": 2,
+        "setup_ns": 1080662,
+        "elapsed_ns": 366028063,
+        "step_ns": 73205.6126,
+        "expected": 500000,
+        "events": 500000,
+        "overhead_percent": 34103.40335148965
+      },
+      {
+        "repeat": 2,
+        "position": 1,
+        "setup_ns": 1071737,
+        "elapsed_ns": 365410669,
+        "step_ns": 73082.1338,
+        "expected": 500000,
+        "events": 500000,
+        "overhead_percent": 32465.793101850242
+      },
+      {
+        "repeat": 3,
+        "position": 0,
+        "setup_ns": 1091814,
+        "elapsed_ns": 362787290,
+        "step_ns": 72557.458,
+        "expected": 500000,
+        "events": 500000,
+        "overhead_percent": 34467.499504527856
+      },
+      {
+        "repeat": 4,
+        "position": 6,
+        "setup_ns": 1104722,
+        "elapsed_ns": 363463907,
+        "step_ns": 72692.7814,
+        "expected": 500000,
+        "events": 500000,
+        "overhead_percent": 33056.86597731243
+      }
+    ],
+    "epochs_1": [
+      {
+        "repeat": 0,
+        "position": 4,
+        "setup_ns": 40429,
+        "elapsed_ns": 1507434,
+        "step_ns": 301.4868,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 33.26031320859799
+      },
+      {
+        "repeat": 1,
+        "position": 3,
+        "setup_ns": 58079,
+        "elapsed_ns": 1538631,
+        "step_ns": 307.7262,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 43.776999694435645
+      },
+      {
+        "repeat": 2,
+        "position": 2,
+        "setup_ns": 48559,
+        "elapsed_ns": 1613315,
+        "step_ns": 322.663,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 43.780373577738985
+      },
+      {
+        "repeat": 3,
+        "position": 1,
+        "setup_ns": 32454,
+        "elapsed_ns": 1530443,
+        "step_ns": 306.0886,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 45.825361313534785
+      },
+      {
+        "repeat": 4,
+        "position": 0,
+        "setup_ns": 20531,
+        "elapsed_ns": 1493443,
+        "step_ns": 298.6886,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 36.23880787633587
+      }
+    ],
+    "epochs_10": [
+      {
+        "repeat": 0,
+        "position": 5,
+        "setup_ns": 114525,
+        "elapsed_ns": 1531084,
+        "step_ns": 306.2168,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 35.351022591153615
+      },
+      {
+        "repeat": 1,
+        "position": 4,
+        "setup_ns": 117113,
+        "elapsed_ns": 1608259,
+        "step_ns": 321.6518,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 50.28337122518225
+      },
+      {
+        "repeat": 2,
+        "position": 3,
+        "setup_ns": 121051,
+        "elapsed_ns": 1506905,
+        "step_ns": 301.381,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 34.29699956063308
+      },
+      {
+        "repeat": 3,
+        "position": 2,
+        "setup_ns": 113498,
+        "elapsed_ns": 1563010,
+        "step_ns": 312.602,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 48.928446199347505
+      },
+      {
+        "repeat": 4,
+        "position": 1,
+        "setup_ns": 115321,
+        "elapsed_ns": 1521047,
+        "step_ns": 304.2094,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 38.7569729838213
+      }
+    ],
+    "epochs_100": [
+      {
+        "repeat": 0,
+        "position": 6,
+        "setup_ns": 1106845,
+        "elapsed_ns": 1602014,
+        "step_ns": 320.4028,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 41.6213826970593
+      },
+      {
+        "repeat": 1,
+        "position": 5,
+        "setup_ns": 1102897,
+        "elapsed_ns": 1592056,
+        "step_ns": 318.4112,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 48.769285829756726
+      },
+      {
+        "repeat": 2,
+        "position": 4,
+        "setup_ns": 1102937,
+        "elapsed_ns": 1534941,
+        "step_ns": 306.9882,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 36.795598131665706
+      },
+      {
+        "repeat": 3,
+        "position": 3,
+        "setup_ns": 1077987,
+        "elapsed_ns": 1501456,
+        "step_ns": 300.2912,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 43.06338994420222
+      },
+      {
+        "repeat": 4,
+        "position": 2,
+        "setup_ns": 1085260,
+        "elapsed_ns": 1516054,
+        "step_ns": 303.2108,
+        "expected": 0,
+        "events": 0,
+        "overhead_percent": 38.30148833008727
+      }
+    ]
+  },
+  "summary": {
+    "disabled": {
+      "median_step_ns": 219.239,
+      "range_ns": [
+        209.9008,
+        226.239
+      ],
+      "median_overhead_percent": 0.0
+    },
+    "iterations_1": {
+      "median_step_ns": 851.3038,
+      "range_ns": [
+        846.7382,
+        856.4478
+      ],
+      "median_overhead_percent": 288.2994357755691
+    },
+    "iterations_10": {
+      "median_step_ns": 6552.13,
+      "range_ns": [
+        6503.8904,
+        6584.244
+      ],
+      "median_overhead_percent": 2866.5754724296316
+    },
+    "iterations_100": {
+      "median_step_ns": 72789.6804,
+      "range_ns": [
+        72557.458,
+        73205.6126
+      ],
+      "median_overhead_percent": 33056.86597731243
+    },
+    "epochs_1": {
+      "median_step_ns": 306.0886,
+      "range_ns": [
+        298.6886,
+        322.663
+      ],
+      "median_overhead_percent": 43.776999694435645
+    },
+    "epochs_10": {
+      "median_step_ns": 306.2168,
+      "range_ns": [
+        301.381,
+        321.6518
+      ],
+      "median_overhead_percent": 38.7569729838213
+    },
+    "epochs_100": {
+      "median_step_ns": 306.9882,
+      "range_ns": [
+        300.2912,
+        320.4028
+      ],
+      "median_overhead_percent": 41.6213826970593
+    }
+  },
+  "error_count": 0
+}
