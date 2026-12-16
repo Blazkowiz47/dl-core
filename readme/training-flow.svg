@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="520" viewBox="0 0 1024 520" role="img" aria-labelledby="title desc">
+  <title id="title">Supervised classification in dl-core</title>
+  <desc id="desc">The trainer sends the batch to the model, logits and labels to each criterion, and probabilities and batch data to the metric manager. The accelerator handles backpropagation and optimizer updates. The trainer sends logs to callbacks for local and optional remote tracking.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="#536b84"/>
+    </marker>
+    <style>
+      text { font-family: Arial, sans-serif; fill: #20334a; font-size: 17px; text-anchor: middle }
+      .heading { font-weight: bold; font-size: 20px }
+      .detail { font-size: 16px; fill: #415971 }
+      .flow path { stroke: #536b84; stroke-width: 1.8; fill: none; marker-end: url(#arrow) }
+      .boxes rect { stroke-width: 1.4; fill-opacity: .24 }
+      .data { fill: #8fc4ed; stroke: #74a8d1 }
+      .training { fill: #b5a4e7; stroke: #9b88cc }
+      .measure { fill: #74c8b1; stroke: #54a690 }
+      .report { fill: #e8bd73; stroke: #c69950 }
+    </style>
+  </defs>
+  <rect width="1024" height="520" rx="16" fill="#f9fbfe"/>
+  <g class="boxes">
+    <rect class="data" x="24" y="24" width="188" height="74" rx="10"/>
+    <rect class="training" x="24" y="144" width="188" height="74" rx="10"/>
+    <rect class="training" x="24" y="264" width="188" height="54" rx="10"/>
+    <rect class="training" x="24" y="367" width="188" height="54" rx="10"/>
+    <rect class="training" x="372" y="24" width="268" height="314" rx="14"/>
+    <rect class="data" x="806" y="24" width="194" height="84" rx="10"/>
+    <rect class="data" x="806" y="139" width="194" height="84" rx="10"/>
+    <rect class="measure" x="806" y="254" width="194" height="84" rx="10"/>
+    <rect class="measure" x="806" y="389" width="194" height="54" rx="10"/>
+    <rect class="report" x="372" y="389" width="268" height="54" rx="10"/>
+    <rect class="report" x="224" y="470" width="564" height="36" rx="8"/>
+  </g>
+  <g class="flow">
+    <path d="M212 61H370"/>
+    <path d="M640 49H804"/><path d="M806 92H642"/>
+    <path d="M640 164H804"/><path d="M806 207H642"/>
+    <path d="M372 181H214"/><path d="M118 218V262"/>
+    <path d="M372 305H357V394H214"/>
+    <path d="M640 288H804"/><path d="M806 326H642"/>
+    <path d="M896 338V387"/><path d="M910 389V340"/>
+    <path d="M506 338V387"/><path d="M506 443V468"/>
+  </g>
+  <text class="heading" x="118" y="56">Dataset</text>
+  <text class="detail" x="118" y="80">Images and labels</text>
+  <text x="291" y="51">batch_data</text>
+  <text class="heading" x="506" y="65">Trainer</text>
+  <text x="506" y="104">Run the forward pass</text>
+  <text x="506" y="149">Sum the losses</text>
+  <text x="506" y="194">Backpropagate</text>
+  <text x="506" y="239">Coordinate updates</text>
+  <text x="506" y="284">Collect metrics and logs</text>
+  <text class="heading" x="903" y="61">Model</text>
+  <text class="detail" x="903" y="85">Compute predictions</text>
+  <text x="723" y="40">batch_data</text>
+  <text x="723" y="83">outputs</text>
+  <text class="heading" x="903" y="176">Criterion</text>
+  <text class="detail" x="903" y="200">Compute one objective</text>
+  <text x="723" y="155">logits, labels</text>
+  <text x="723" y="198">loss dictionary</text>
+  <text class="heading" x="118" y="176">Accelerator</text>
+  <text class="detail" x="118" y="200">Manage gradients</text>
+  <text x="292" y="172">total loss</text>
+  <text class="detail" x="157" y="246">step</text>
+  <text class="heading" x="118" y="298">Optimizer</text>
+  <text class="heading" x="118" y="401">Scheduler</text>
+  <text class="detail" x="284" y="351">After optimizer</text>
+  <text class="detail" x="284" y="371">update</text>
+  <text class="heading" x="903" y="290">Metric manager</text>
+  <text class="detail" x="903" y="314">Accumulate by split</text>
+  <text class="detail" x="723" y="258">probabilities,</text>
+  <text class="detail" x="723" y="278">batch_data</text>
+  <text x="723" y="317">metrics</text>
+  <text class="detail" x="848" y="369">compute</text>
+  <text class="detail" x="951" y="369">results</text>
+  <text class="heading" x="903" y="423">Metrics</text>
+  <text x="547" y="369">logs</text>
+  <text class="heading" x="506" y="423">Callbacks</text>
+  <text x="506" y="494">Local artifacts   ·   MLflow   ·   W&amp;B   ·   Azure MLflow</text>
+</svg>

@@ -140,6 +140,19 @@ pip install deep-learning-wandb
 - Experiment-specific datasets, models, and trainers
 - User-owned configs and private data
 
+## How a supervised training step works
+
+The trainer chooses which components run and which tensors they receive.
+In the standard classification trainer, the model receives the whole batch.
+Each criterion gets logits and labels, while the metric manager gets
+probabilities and the batch. The trainer sums the losses before backpropagation.
+
+![The trainer routes a batch through the model, criterions and metric manager, coordinates optimization through the accelerator, and sends logs to callbacks.](readme/training-flow.svg)
+
+The arrows show what passes between components. Metrics can accumulate across
+batches before calculation. The trainer advances an optional scheduler only
+when the optimizer steps.
+
 ## Quick Start
 
 ```bash
