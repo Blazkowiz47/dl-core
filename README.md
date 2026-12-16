@@ -770,6 +770,9 @@ dataset and workers are in use. See
 ## Documentation
 
 - [Documentation Index](https://github.com/Blazkowiz47/dl-core/tree/master/readme)
+- [Proposed training architecture](readme/design/training-architecture.md),
+  [implementation backlog](readme/design/implementation-backlog.md) and
+  [benchmark plan](readme/design/benchmarks.md)
 - [GitHub Repository](https://github.com/Blazkowiz47/dl-core)
 
 ## License

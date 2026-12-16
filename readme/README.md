@@ -48,6 +48,15 @@ mechanics.
 - [Testing](./technical/5_testing.md)
 - [Reinforcement Learning](./technical/6_reinforcement_learning.md)
 
+## Proposed changes to ordinary training
+
+These planning documents describe future behavior. Use the guides above for
+the current release.
+
+- [Architecture and design decisions](./design/training-architecture.md)
+- [Implementation backlog and acceptance criteria](./design/implementation-backlog.md)
+- [Benchmark protocols and exploratory results](./design/benchmarks.md)
+
 ## Common Tasks
 
 ### Verify the package
