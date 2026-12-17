@@ -1012,7 +1012,7 @@ wheels = [
 [[package]]
 name = "deep-learning-azure"
 version = "0.0.31"
-source = { url = "https://github.com/Blazkowiz47/dl-azure/archive/975ca39ba17ce6d53c5e40aeb5b414e896d3e6dd.tar.gz" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "azure-ai-ml" },
     { name = "azure-identity" },
@@ -1021,25 +1021,10 @@ dependencies = [
     { name = "deep-learning-core" },
     { name = "filelock" },
 ]
-sdist = { hash = "sha256:94fb133497de0a5a59b96a35950730ede3f2f2c8f27662d3935d7e8643d5fd2f" }
-
-[package.metadata]
-requires-dist = [
-    { name = "azure-ai-ml", specifier = "==1.31.0" },
-    { name = "azure-identity", specifier = "==1.25.1" },
-    { name = "azure-storage-blob", specifier = "==12.19.0" },
-    { name = "azureml-mlflow", specifier = "==1.60.0.post1" },
-    { name = "deep-learning-core", specifier = ">=0.1.17,<0.2" },
-    { name = "filelock", specifier = ">=3,<4" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12" },
-    { name = "torch", marker = "extra == 'dev'", specifier = ">2.3" },
-    { name = "twine", marker = "extra == 'dev'", specifier = ">=6.0" },
-    { name = "webdataset", marker = "extra == 'dev'", specifier = ">=1,<2" },
-    { name = "webdataset", marker = "extra == 'webdataset'", specifier = ">=1,<2" },
+sdist = { url = "https://files.pythonhosted.org/packages/71/24/f1f798d5ed8e34d04b3aa97e66d4f20b7c90d568ecc230d002abc8aba280/deep_learning_azure-0.0.31.tar.gz", hash = "sha256:cb890d4c5bf3c8cd539052c8826d725e543662ac6915cd5dc90eb86ef3726864", size = 292634, upload-time = "2026-12-17T10:46:50.424Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ff/13/2a2fb27953c12fc622ec502dab576c61b23f6b63ff5b57d29c6a8b015e66/deep_learning_azure-0.0.31-py3-none-any.whl", hash = "sha256:1cbeee576bdd8580d5600478249ee83e8c6ffcf4cc36adac108112c304d33c4b", size = 77191, upload-time = "2026-12-17T10:46:48.644Z" },
 ]
-provides-extras = ["webdataset", "dev"]
 
 [[package]]
 name = "deep-learning-core"
@@ -1092,9 +1077,9 @@ webdataset = [
 [package.metadata]
 requires-dist = [
     { name = "albumentations", specifier = ">=2.0.8,<3" },
-    { name = "deep-learning-azure", marker = "extra == 'azure'", url = "https://github.com/Blazkowiz47/dl-azure/archive/975ca39ba17ce6d53c5e40aeb5b414e896d3e6dd.tar.gz" },
-    { name = "deep-learning-mlflow", marker = "extra == 'mlflow'", url = "https://github.com/Blazkowiz47/dl-mlflow/archive/11bf2ad49b0e4d314fae4329c3279003ac6e5496.tar.gz" },
-    { name = "deep-learning-wandb", marker = "extra == 'wandb'", url = "https://github.com/Blazkowiz47/dl-wandb/archive/acba0a8b9b58cbce192f424db29650058ae5972a.tar.gz" },
+    { name = "deep-learning-azure", marker = "extra == 'azure'", specifier = ">=0.0.31,<0.1" },
+    { name = "deep-learning-mlflow", marker = "extra == 'mlflow'", specifier = ">=0.0.17,<0.1" },
+    { name = "deep-learning-wandb", marker = "extra == 'wandb'", specifier = ">=0.0.18,<0.1" },
     { name = "gymnasium", specifier = ">=1.3,<2" },
     { name = "numpy" },
     { name = "opencv-python-headless" },
@@ -1120,46 +1105,28 @@ provides-extras = ["webdataset", "azure", "mlflow", "wandb", "dev"]
 [[package]]
 name = "deep-learning-mlflow"
 version = "0.0.17"
-source = { url = "https://github.com/Blazkowiz47/dl-mlflow/archive/11bf2ad49b0e4d314fae4329c3279003ac6e5496.tar.gz" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "deep-learning-core" },
     { name = "mlflow" },
 ]
-sdist = { hash = "sha256:5445d3619e735419be191efac06c3570c8f66698c1ff229bd7857f5158c3e17a" }
-
-[package.metadata]
-requires-dist = [
-    { name = "deep-learning-core", specifier = ">=0.1.17,<0.2" },
-    { name = "mlflow" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12" },
-    { name = "torch", marker = "extra == 'dev'", specifier = ">2.3" },
-    { name = "twine", marker = "extra == 'dev'", specifier = ">=6.0" },
+sdist = { url = "https://files.pythonhosted.org/packages/8c/14/841ef5f985ceced255fc0a0548151288fa1b400d92a34cdc64b668ae4d66/deep_learning_mlflow-0.0.17.tar.gz", hash = "sha256:ffb9992f0d4e2e2d559202a0546989a9415d600d4e5e3206775475e631ebb99f", size = 233397, upload-time = "2026-12-17T10:46:20.064Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/57/0e/079a207a6f745b547a7897dcc58fdf618f3e8f80bcfba741cf9a8dba989d/deep_learning_mlflow-0.0.17-py3-none-any.whl", hash = "sha256:c654678b3ba05ccd9f517528d115e6477845f3350e0c92f175e586c30768c8f3", size = 13155, upload-time = "2026-12-17T10:46:18.832Z" },
 ]
-provides-extras = ["dev"]
 
 [[package]]
 name = "deep-learning-wandb"
 version = "0.0.18"
-source = { url = "https://github.com/Blazkowiz47/dl-wandb/archive/acba0a8b9b58cbce192f424db29650058ae5972a.tar.gz" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "deep-learning-core" },
     { name = "wandb" },
 ]
-sdist = { hash = "sha256:5bf83e44f56e5bd99f98e7f6492bd0f91bffe5762b558f38d1d11d64f64069b0" }
-
-[package.metadata]
-requires-dist = [
-    { name = "deep-learning-core", specifier = ">=0.1.17,<0.2" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12" },
-    { name = "torch", marker = "extra == 'dev'", specifier = ">2.3" },
-    { name = "twine", marker = "extra == 'dev'", specifier = ">=6.0" },
-    { name = "wandb" },
+sdist = { url = "https://files.pythonhosted.org/packages/cc/67/3e519985dfa1f9ca285bf6ea9277e1375d5d138e5e0d0e19c2bc975add48/deep_learning_wandb-0.0.18.tar.gz", hash = "sha256:87c6500ab68d4a8e3ac6f6b7036fd0a962a15894ff0b7859da9ac8a3bc954886", size = 154638, upload-time = "2026-12-17T10:46:11.116Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/6e/ab/06aade1ba6f7c7b99d04d6644e4c03b8c31973895312dc886bc171fb9a86/deep_learning_wandb-0.0.18-py3-none-any.whl", hash = "sha256:f6eadad247cce1614ad9f5b76e3723f42c85b8cb4802bd23973e0226abf6d0b0", size = 13154, upload-time = "2026-12-17T10:46:09.918Z" },
 ]
-provides-extras = ["dev"]
 
 [[package]]
 name = "docker"
