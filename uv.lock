@@ -1012,7 +1012,7 @@ wheels = [
 [[package]]
 name = "deep-learning-azure"
 version = "0.0.31"
-source = { editable = "../dl-azure" }
+source = { url = "https://github.com/Blazkowiz47/dl-azure/archive/975ca39ba17ce6d53c5e40aeb5b414e896d3e6dd.tar.gz" }
 dependencies = [
     { name = "azure-ai-ml" },
     { name = "azure-identity" },
@@ -1021,6 +1021,7 @@ dependencies = [
     { name = "deep-learning-core" },
     { name = "filelock" },
 ]
+sdist = { hash = "sha256:94fb133497de0a5a59b96a35950730ede3f2f2c8f27662d3935d7e8643d5fd2f" }
 
 [package.metadata]
 requires-dist = [
@@ -1028,13 +1029,12 @@ requires-dist = [
     { name = "azure-identity", specifier = "==1.25.1" },
     { name = "azure-storage-blob", specifier = "==12.19.0" },
     { name = "azureml-mlflow", specifier = "==1.60.0.post1" },
-    { name = "deep-learning-core", editable = "." },
+    { name = "deep-learning-core", specifier = ">=0.1.17,<0.2" },
     { name = "filelock", specifier = ">=3,<4" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12" },
-    { name = "torch", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'dev'", specifier = ">2.3", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "deep-learning-azure", extra = "dev" } },
-    { name = "torch", marker = "(platform_machine != 'x86_64' and extra == 'dev') or (sys_platform != 'linux' and extra == 'dev')", specifier = ">2.3" },
+    { name = "torch", marker = "extra == 'dev'", specifier = ">2.3" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=6.0" },
     { name = "webdataset", marker = "extra == 'dev'", specifier = ">=1,<2" },
     { name = "webdataset", marker = "extra == 'webdataset'", specifier = ">=1,<2" },
@@ -1092,9 +1092,9 @@ webdataset = [
 [package.metadata]
 requires-dist = [
     { name = "albumentations", specifier = ">=2.0.8,<3" },
-    { name = "deep-learning-azure", marker = "extra == 'azure'", editable = "../dl-azure" },
-    { name = "deep-learning-mlflow", marker = "extra == 'mlflow'", editable = "../dl-mlflow" },
-    { name = "deep-learning-wandb", marker = "extra == 'wandb'", editable = "../dl-wandb" },
+    { name = "deep-learning-azure", marker = "extra == 'azure'", url = "https://github.com/Blazkowiz47/dl-azure/archive/975ca39ba17ce6d53c5e40aeb5b414e896d3e6dd.tar.gz" },
+    { name = "deep-learning-mlflow", marker = "extra == 'mlflow'", url = "https://github.com/Blazkowiz47/dl-mlflow/archive/11bf2ad49b0e4d314fae4329c3279003ac6e5496.tar.gz" },
+    { name = "deep-learning-wandb", marker = "extra == 'wandb'", url = "https://github.com/Blazkowiz47/dl-wandb/archive/acba0a8b9b58cbce192f424db29650058ae5972a.tar.gz" },
     { name = "gymnasium", specifier = ">=1.3,<2" },
     { name = "numpy" },
     { name = "opencv-python-headless" },
@@ -1120,21 +1120,21 @@ provides-extras = ["webdataset", "azure", "mlflow", "wandb", "dev"]
 [[package]]
 name = "deep-learning-mlflow"
 version = "0.0.17"
-source = { editable = "../dl-mlflow" }
+source = { url = "https://github.com/Blazkowiz47/dl-mlflow/archive/11bf2ad49b0e4d314fae4329c3279003ac6e5496.tar.gz" }
 dependencies = [
     { name = "deep-learning-core" },
     { name = "mlflow" },
 ]
+sdist = { hash = "sha256:5445d3619e735419be191efac06c3570c8f66698c1ff229bd7857f5158c3e17a" }
 
 [package.metadata]
 requires-dist = [
-    { name = "deep-learning-core", editable = "." },
+    { name = "deep-learning-core", specifier = ">=0.1.17,<0.2" },
     { name = "mlflow" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12" },
-    { name = "torch", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'dev'", specifier = ">2.3", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "deep-learning-mlflow", extra = "dev" } },
-    { name = "torch", marker = "(platform_machine != 'x86_64' and extra == 'dev') or (sys_platform != 'linux' and extra == 'dev')", specifier = ">2.3" },
+    { name = "torch", marker = "extra == 'dev'", specifier = ">2.3" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=6.0" },
 ]
 provides-extras = ["dev"]
@@ -1142,20 +1142,20 @@ provides-extras = ["dev"]
 [[package]]
 name = "deep-learning-wandb"
 version = "0.0.18"
-source = { editable = "../dl-wandb" }
+source = { url = "https://github.com/Blazkowiz47/dl-wandb/archive/acba0a8b9b58cbce192f424db29650058ae5972a.tar.gz" }
 dependencies = [
     { name = "deep-learning-core" },
     { name = "wandb" },
 ]
+sdist = { hash = "sha256:5bf83e44f56e5bd99f98e7f6492bd0f91bffe5762b558f38d1d11d64f64069b0" }
 
 [package.metadata]
 requires-dist = [
-    { name = "deep-learning-core", editable = "." },
+    { name = "deep-learning-core", specifier = ">=0.1.17,<0.2" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.12" },
-    { name = "torch", marker = "platform_machine == 'x86_64' and sys_platform == 'linux' and extra == 'dev'", specifier = ">2.3", index = "https://download.pytorch.org/whl/cpu", conflict = { package = "deep-learning-wandb", extra = "dev" } },
-    { name = "torch", marker = "(platform_machine != 'x86_64' and extra == 'dev') or (sys_platform != 'linux' and extra == 'dev')", specifier = ">2.3" },
+    { name = "torch", marker = "extra == 'dev'", specifier = ">2.3" },
     { name = "twine", marker = "extra == 'dev'", specifier = ">=6.0" },
     { name = "wandb" },
 ]

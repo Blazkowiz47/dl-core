@@ -20,7 +20,7 @@ own and register neural model architectures.
   project, start with the [migration guide](readme/guide/4_migrating_training.md).
   Reinforcement learning trainers retain their episode-based lifecycle.
 
-This version is prepared locally. See the
+See the
 [implementation status](readme/design/implementation-status.md) for tested
 environments and open validation gates. The optional integrations require
 matching packages.
@@ -35,10 +35,8 @@ Previous versions are recorded in the [release history](RELEASES.md).
 
 ## Install
 
-For the 0.1.17 checkout, keep `dl-core/`, `dl-azure/`, `dl-mlflow/` and
-`dl-wandb/` side by side. The development lock uses these local sources
-until the coordinated versions are available on PyPI. Run the following
-command in `dl-core/` to install test tools and example image dependencies.
+Run the following command in `dl-core/` to install the development tools
+and example image dependencies.
 
 ```bash
 uv sync --locked --extra dev
@@ -168,8 +166,7 @@ thresholds. A scheduler follows successful optimizer updates by default.
 ## Quick Start
 
 From the `dl-core/` checkout, create a sibling project and use the same local
-source for its commands. This keeps the generated scaffold and runtime in sync
-while the training changes are unreleased.
+source for its commands. This keeps the generated scaffold and runtime in sync.
 
 ```bash
 uv run dl-core list

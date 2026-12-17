@@ -73,10 +73,10 @@ dev = [
 ]
 
 [tool.uv.sources]
-# Use the coordinated checkouts until these versions are available on PyPI.
-deep-learning-azure = { path = "../dl-azure", editable = true }
-deep-learning-mlflow = { path = "../dl-mlflow", editable = true }
-deep-learning-wandb = { path = "../dl-wandb", editable = true }
+# Pin companion sources during the coordinated release. Wheels use the version ranges above.
+deep-learning-azure = { url = "https://github.com/Blazkowiz47/dl-azure/archive/975ca39ba17ce6d53c5e40aeb5b414e896d3e6dd.tar.gz" }
+deep-learning-mlflow = { url = "https://github.com/Blazkowiz47/dl-mlflow/archive/11bf2ad49b0e4d314fae4329c3279003ac6e5496.tar.gz" }
+deep-learning-wandb = { url = "https://github.com/Blazkowiz47/dl-wandb/archive/acba0a8b9b58cbce192f424db29650058ae5972a.tar.gz" }
 torch = [{ index = "pytorch-cpu", extra = "dev", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }]
 torchvision = [{ index = "pytorch-cpu", extra = "dev", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }]
 
