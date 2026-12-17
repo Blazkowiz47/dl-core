@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "deep-learning-core"
-version = "0.1.16"
+version = "0.1.17"
 description = "Reusable deep learning framework core."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -54,13 +54,13 @@ webdataset = [
     "webdataset>=1,<2",
 ]
 azure = [
-    "deep-learning-azure>=0.0.22,<0.1",
+    "deep-learning-azure>=0.0.31,<0.1",
 ]
 mlflow = [
-    "deep-learning-mlflow>=0.0.15,<0.1",
+    "deep-learning-mlflow>=0.0.17,<0.1",
 ]
 wandb = [
-    "deep-learning-wandb>=0.0.16,<0.1",
+    "deep-learning-wandb>=0.0.18,<0.1",
 ]
 dev = [
     "pytest>=8.0",
@@ -73,6 +73,10 @@ dev = [
 ]
 
 [tool.uv.sources]
+# Use the coordinated checkouts until these versions are available on PyPI.
+deep-learning-azure = { path = "../dl-azure", editable = true }
+deep-learning-mlflow = { path = "../dl-mlflow", editable = true }
+deep-learning-wandb = { path = "../dl-wandb", editable = true }
 torch = [{ index = "pytorch-cpu", extra = "dev", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }]
 torchvision = [{ index = "pytorch-cpu", extra = "dev", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" }]
 

@@ -199,12 +199,11 @@ case. The Gloo benchmark starts local rank processes.
 
 ## Compatibility and rollback
 
-The development checkouts retain metadata versions `dl-core` 0.1.16,
-`dl-azure` 0.0.30, `dl-mlflow` 0.0.16 and `dl-wandb` 0.0.17.
-The integrations use the new source APIs. Existing dependency ranges also
-admit older builds. Verify coordinated version floors and repeat installation
-with the release versions before publishing. Use one tracking backend per project. Offline
-storage and tracking doubles cover API behavior only.
+The matched versions are `dl-core` 0.1.17, `dl-azure` 0.0.31, `dl-mlflow`
+0.0.17 and `dl-wandb` 0.0.18. These are the minimum versions in the new
+scaffold and package dependency ranges. Verify installation from the target
+index before using them in a deployed project. Use one tracking backend per
+project. Offline storage and tracking doubles cover API behavior only.
 
 1. Before migrating, keep the original source revisions and lockfiles for
    the consumer and all installed packages. Preserve configs, tracker IDs,

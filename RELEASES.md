@@ -3,6 +3,13 @@
 The main README shows only the latest release. This page preserves the
 release-by-release changes that were previously shown there.
 
+## 0.1.16
+
+- Parallel tar indexing coordinates local ranks through shared build slots
+  and per-shard locks, with progress reporting and atomic cache updates.
+- Cold and warm indexing benchmarks distinguish samples with identical
+  keys from different shards.
+
 ## 0.1.15 (TestPyPI candidate)
 
 - added bounded parallel index construction, shared build slots, per-shard

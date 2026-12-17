@@ -10,39 +10,35 @@ extras and companion extension packages.
 Trainers own reusable optimization and rollout loops. Experiment repositories
 own and register neural model architectures.
 
-**Source checkout.** The ordinary training changes below are unreleased.
-Package metadata still reads `0.1.16`. For an existing project, start with the
-[migration guide](readme/guide/4_migrating_training.md) and check the
-[implementation status](readme/design/implementation-status.md) for verified
-environments and open validation gates. The reinforcement learning trainers
-retain their episode-based lifecycle.
+## What's New in 0.1.17?
 
-The 0.1.16 companion version ranges are listed below. To exercise unreleased
-integrations, use the matching companion checkouts.
+- Ordinary trainers now support component contracts, staged configuration
+  resolution, reusable metric states and per-optimizer schedules.
+- Recovery checkpoints preserve training progress across accumulation steps.
+  Rank diagnostics and execution graphs trace tensor flow and collective calls.
+- New projects require `deep-learning-core>=0.1.17,<0.2`. For an existing
+  project, start with the [migration guide](readme/guide/4_migrating_training.md).
+  Reinforcement learning trainers retain their episode-based lifecycle.
 
-- `deep-learning-azure>=0.0.22,<0.1`
-- `deep-learning-mlflow>=0.0.15,<0.1`
-- `deep-learning-robotics>=0.0.6,<0.1`
-- `deep-learning-wandb>=0.0.16,<0.1`
+This version is prepared locally. See the
+[implementation status](readme/design/implementation-status.md) for tested
+environments and open validation gates. The optional integrations require
+matching packages.
 
-## What's New in 0.1.16?
+- `deep-learning-azure>=0.0.31,<0.1`
+- `deep-learning-mlflow>=0.0.17,<0.1`
+- `deep-learning-wandb>=0.0.18,<0.1`
 
-- plain-tar index cache misses build in parallel, with four indexing workers
-  by default and a separate `dataset.indexed_tar.index_workers` setting
-- shared build slots and per-shard locks coordinate local ranks, while atomic
-  publication preserves valid indexes and original sample ordering
-- startup logs report cached/built shard counts and elapsed time, including
-  while waiting for slow builds or locks and when indexing sequentially
-- the indexed-tar benchmark compares cold and warm index construction with
-  configurable indexing worker counts and distinguishes samples whose keys
-  repeat across different shards
+The separate robotics integration remains at `deep-learning-robotics>=0.0.6,<0.1`.
 
 Previous versions are recorded in the [release history](RELEASES.md).
 
 ## Install
 
-For the checkout workflow, start in `dl-core/`. The development extra
-includes the test tools and the image dependencies for the example project.
+For the 0.1.17 checkout, keep `dl-core/`, `dl-azure/`, `dl-mlflow/` and
+`dl-wandb/` side by side. The development lock uses these local sources
+until the coordinated versions are available on PyPI. Run the following
+command in `dl-core/` to install test tools and example image dependencies.
 
 ```bash
 uv sync --locked --extra dev

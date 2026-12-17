@@ -1,9 +1,8 @@
 # dl-core documentation
 
-These guides describe the source checkout. The ordinary training changes
-are unreleased and the package version is still 0.1.16. See the
+These guides describe the 0.1.17 source checkout. See the
 [package README](../README.md) for setup and the
-[release history](../RELEASES.md) for published behavior.
+[release history](../RELEASES.md) for earlier versions.
 
 - **Starting a project?** Follow the [checkout quick start](../README.md#quick-start)
   to try the generated classification route before connecting real data.
