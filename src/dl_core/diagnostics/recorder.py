@@ -128,22 +128,64 @@ class Recorder:
             stamp = event["time_ns"] if "time_ns" in event else monotonic_ns()
             ordinal = self.critical_count + 1 if critical else 0
             body = self._encode(event, seq, stamp, ordinal)
-            self._seq = seq
-            _PROGRESS.pack_into(self._ring, _HEADER.size, seq, seq ^ _MASK)
-            if critical:
-                # Invalidate the spare, write the payload and checksum, then
-                # publish the sequence last. A kill never invalidates one of
-                # the last capacity complete entries while writing a new one.
-                slot = 2 + self.critical_count % (self._capacity + 1)
-                if failure and not self._failure:
-                    self._publish(1, body)
-                    self._failure = True
-                self._publish(slot, body)
-                self.critical_count += 1
-            self._pending.append(body)
-            if len(self._pending) >= self._block_size:
-                self._submit(block=self._blocking)
-            return seq
+            return self._append(seq, body, critical, failure)
+
+    def _append(self, seq: int, body: bytes, critical: bool, failure: bool = False) -> int:
+        self._seq = seq
+        _PROGRESS.pack_into(self._ring, _HEADER.size, seq, seq ^ _MASK)
+        if critical:
+            # Publish the sequence last in the spare slot, preserving the last
+            # capacity complete entries if the process dies during a write.
+            slot = 2 + self.critical_count % (self._capacity + 1)
+            if failure and not self._failure:
+                self._publish(1, body)
+                self._failure = True
+            self._publish(slot, body)
+            self.critical_count += 1
+        self._pending.append(body)
+        if len(self._pending) >= self._block_size:
+            self._submit(block=self._blocking)
+        return seq
+
+    def compact(
+        self, kind: str, fields: tuple, counters: tuple[int, int, int, int],
+        stamp: int, critical: bool = False,
+    ) -> int:
+        """Pack a fixed schema. Only immutable metadata enters the definition cache."""
+        template = (kind, fields)
+        with self._lock:
+            if self._ring.closed:
+                raise RuntimeError("Recorder is closed")
+            entry = self._ids.get(template)
+            if entry is None:
+                if kind == "scope":
+                    status, rank, phase, stage, component, name, sized = fields
+                    keys = ["iteration", "invocation"]
+                    static = dict(kind=kind, status=status, rank=rank, phase=phase,
+                                  stage=stage, component_type=component, component_name=name)
+                    if sized:
+                        keys.append("batch_size")
+                    else:
+                        static["batch_size"] = None
+                    if status == "end":
+                        keys.append("duration_ns")
+                elif kind in ("collective", "collective_input"):
+                    static = dict(fields)
+                    keys = ["iteration", "invocation", "group_seq"]
+                    if kind == "collective" and static["status"] != "enter":
+                        keys.append("duration_ns")
+                elif kind == "tensor_path":
+                    rank, phase, route, edges, failed = fields
+                    static = dict(kind=kind, rank=rank, phase=phase, route=route,
+                                  edges=edges, failed=failed)
+                    keys = ["iteration", "invocation", "evaluation", "step"]
+                else:
+                    raise ValueError(f"Unsupported compact event {kind}")
+                entry = self._define(template, _DEFINITION.encode([keys, static]).encode())
+            ordinal = self.critical_count + 1 if critical else 0
+            seq = self._seq + 1
+            body = self._pack(entry, seq, stamp, ordinal, counters)
+            return self._append(seq, body, critical)
 
     def _encode(self, event: dict[str, Any], seq: int, stamp: int, ordinal: int) -> bytes:
         # Intern invariant JSON metadata. Keep up to four changing integer
@@ -177,21 +219,28 @@ class Recorder:
         )
         entry = self._ids.get(template)
         if entry is None:
-            identifier = self._next_id
             definition = (
                 template
                 if isinstance(template, bytes)
                 else _DEFINITION.encode([keys, fields]).encode()
             )
-            prefix = f"[1,{identifier},".encode() + definition
-            line = prefix + f",{zlib.crc32(prefix)}]\n".encode()
-            self._next_id += 1
-            # High-cardinality payloads must not grow the producer cache
-            # indefinitely. Additional definitions still get unique IDs.
-            if identifier <= _CACHE_SIZE:
-                self._ids[template] = (identifier, line)
-        else:
-            identifier, line = entry
+            entry = self._define(template, definition)
+        return self._pack(entry, seq, stamp, ordinal, counters)
+
+    def _define(self, template: tuple | bytes, definition: bytes) -> tuple[int, bytes]:
+        identifier = self._next_id
+        prefix = f"[1,{identifier},".encode() + definition
+        line = prefix + f",{zlib.crc32(prefix)}]\n".encode()
+        self._next_id += 1
+        if identifier <= _CACHE_SIZE:
+            self._ids[template] = (identifier, line)
+        return identifier, line
+
+    def _pack(
+        self, entry: tuple[int, bytes], seq: int, stamp: int, ordinal: int,
+        counters: list[int] | tuple[int, ...],
+    ) -> bytes:
+        identifier, line = entry
         if ordinal and identifier not in self._published:
             # Make a critical definition visible before its first ring use.
             if self._definitions.write(line) != len(line):

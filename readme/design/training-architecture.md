@@ -371,6 +371,17 @@ for debugging. If discovery happens after a step, mark partial coverage and
 capture the next occurrence. Emit a machine-readable graph and an interactive
 report with observed coverage. Sampling cannot guarantee every transient path.
 
+Adaptive tracing walks observed input edges upstream from criterion calls,
+backward, metric state updates and supported collective operands. Cache the
+decision by phase and normalized route. Pin only regions requiring operation
+tracking, even when a critical producer has appeared stable. Keep direct
+handoffs inexpensive. A region used for both critical and auxiliary work
+inherits the higher tracing cost. Track accumulated state contributions
+across steps using manager, split, evaluation, state and field metadata.
+Persist repeated routes as interned recorder definitions, independent of
+the bounded display graph. Compare those histories offline without adding
+communication, and surface partial and inferred evidence.
+
 ## 5. Training lifecycle and optimization
 
 One loop obtains the next coordinated batch, preprocesses and transfers it,

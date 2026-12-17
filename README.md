@@ -470,17 +470,20 @@ uv run dl-core diagnostics report artifacts/runs/baseline/diagnostics/attempt_12
 
 Replace `attempt_123` with the recorded attempt name. Open `report.html`
 to check the first observed incompatible collective, last entered operations,
-missing ranks and coverage gaps. Profiles include timings and an
-`execution_graph.html` view of observed calls. Sampled graphs can miss
-branches. Set `diagnostics: {profile: false}` to keep recording without
+missing ranks and coverage gaps. The tensor flow section also compares
+producers when ranks execute the same calls. Adaptive profiling learns which
+trainer and metric preparation operations feed losses, backward, metric states
+and observed collectives. It keeps tracing those transformations and samples
+other regions. Open `execution_graph.html` for evidence, timings and metric
+windows. A new branch can still be missed. Set `diagnostics: {profile: false}` to keep recording without
 profiling or `diagnostics: false` to disable both. The `compact` and
 `delete` actions operate on a single attempt's diagnostics. See the
 [diagnostics settings](readme/technical/1_configuration.md#diagnostics-and-profiling).
 
-On the [integrated CPU benchmark](readme/design/implementation-status.md#cost-of-the-default-diagnostics),
-default recording and profiling added 15.5% on wide steps and 120.9% on tiny
-steps. Measure the cost on your workload before comparing throughput across
-runs with different diagnostic settings.
+Measure the cost on your workload before comparing runs with different
+diagnostic settings. Small steps with many critical transformations can
+approach detailed tracing costs. To compare policies locally, run
+`uv run python scripts/benchmark_critical_paths.py`.
 
 ## Scaffold integrations
 

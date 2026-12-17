@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from math import ceil
@@ -17,16 +17,17 @@ from typing import Any
 import torch
 
 from dl_core.execution import ExecutionContext, current_context
+from .critical import CriticalPaths
 from .report import merge_reports, write_reports
 
 _active: ContextVar[Profiler | None] = ContextVar("active_profiler", default=None)
 
 
-def observe_inputs(inputs: Any) -> None:
+def observe_inputs(inputs: Any, *, critical_inputs: set[str] | None = None) -> None:
     """Record tensor arguments at a component boundary."""
     profile = _active.get()
     if profile is not None and profile.step is not None:
-        profile.step.inputs(inputs)
+        profile.step.inputs(inputs, critical_inputs)
 
 
 def observe_outputs(outputs: Any) -> None:
@@ -34,6 +35,36 @@ def observe_outputs(outputs: Any) -> None:
     profile = _active.get()
     if profile is not None and profile.step is not None:
         profile.step.outputs(outputs)
+
+
+def observe_metric_update(split: str, manager: str, state: str, *, reset: bool = False) -> None:
+    """Count successful updates for a single manager and split."""
+    profile = _active.get()
+    if profile is None or profile.mode == "route":
+        return
+    if reset:
+        profile.updates.pop((split, manager, state), None)
+    else:
+        profile.updates[split, manager, state] += 1
+
+
+def observe_metric_window(plan: dict, fields: dict, count: int) -> None:
+    """Connect accumulated state fields to the evaluation and its named metrics."""
+    profile = _active.get()
+    if profile is None or profile.mode == "route":
+        return
+    manager, split = plan["name"], plan["split"]
+    window = {
+        "kind": "metric_window", "rank": profile.rank, "phase": split,
+        "manager": manager, "evaluation": plan["evaluation_id"], "samples": count,
+        "inputs": plan["inputs"], "metrics": plan["bindings"],
+        "reductions": {key: op for key, (op, _) in fields.items()},
+        "states": {name: profile.updates[split, manager, name]
+                   for name in plan["inputs"]},
+    }
+    profile.windows.append(window)
+    if profile.recorder is not None:
+        profile.recorder.record(window)
 
 
 @contextmanager
@@ -48,15 +79,20 @@ def trace_step(batch: Any) -> Iterator[None]:
     from .lineage import Step
 
     reason = profile.sample(ctx.phase)
-    step = Step(ctx, batch, reason, profile.mode)
+    policy = profile.policy if profile.mode in ("adaptive", "detailed") else None
+    if policy is not None:
+        policy.step = profile.counts[ctx.phase]
+    step = Step(ctx, batch, reason, profile.mode, policy)
     profile.step = step
     try:
-        with step if reason else nullcontext():
-            yield
+        if policy is not None:
+            step.resume()
+        yield
     except BaseException:
         step.graph["failed"] = True
         raise
     finally:
+        step.switch()
         profile.step = None
         profile.finish(step)
 
@@ -113,6 +149,7 @@ class Profiler:
         self, directory: Path, *, mode: str = "adaptive", initial_steps: int = 3,
         interval: int = 100, jitter: float = 0.2, cuda: bool = False,
         max_steps: int = 128,
+        critical_paths: dict | None = None, overrides: dict | None = None,
     ) -> None:
         if mode not in {"route", "direct", "adaptive", "detailed"}:
             raise ValueError(f"Unknown profiling mode {mode!r}")
@@ -124,6 +161,10 @@ class Profiler:
             raise ValueError("Invalid profiling sampling or retention settings")
         self.directory = Path(directory)
         self.mode = mode
+        self.policy = CriticalPaths(critical_paths, overrides)
+        self.recorder: Any = None
+        self.updates: Counter[tuple] = Counter()
+        self.windows: deque[dict] = deque(maxlen=max_steps)
         self.initial_steps = initial_steps
         self.interval = interval
         self.jitter = jitter
@@ -165,6 +206,8 @@ class Profiler:
             "extended_steps": dict(self.detailed), "steps": list(self.steps),
             "omitted_steps": sum(self.counts.values()) - len(self.steps),
             "pending_phases": sorted({route[0] for route in self.pending}),
+            "tracking": self.policy.summary(),
+            "metric_windows": list(self.windows),
         }
         write_reports(self.directory, [profile], [graph])
         if self.rank == 0 and self.directory.parent.name == "ranks":
@@ -199,19 +242,36 @@ class Profiler:
         if graph["sample"]:
             self.detailed[phase] += 1
         fingerprint = step.fingerprint()
+        if self.mode != "route":
+            _, route, handoffs = fingerprint
+            edges = tuple(
+                (*handoff, edge["kind"], edge["operation"])
+                for handoff, edge in zip(handoffs, graph["edges"])
+            )
+            if step.policy is not None:
+                self.policy.learn(step, (phase, route, edges, tuple(step.before),
+                                         tuple(step.dependencies), frozenset(step.selected)))
+            if self.recorder is not None:
+                self.recorder.compact(
+                    "tensor_path", (self.rank, phase, route, edges, graph["failed"]),
+                    (graph["iteration"], graph["invocation"], step.evaluation, self.counts[phase]),
+                    monotonic_ns(), critical=graph["failed"],
+                )
         # Partial steps cannot distinguish an unseen operation from no operation.
         # Compare their direct handoffs to the same projection of sampled steps.
-        direct = step.fingerprint(direct=True) if graph["sample"] else fingerprint
         graph["new_path"] = fingerprint not in self.routes
+        direct = step.fingerprint(direct=True) if graph["sample"] or graph["new_path"] else fingerprint
         if graph["sample"]:
             self.pending.discard(direct)
         if len(self.routes) < 4096:
-            self.routes.update((fingerprint, direct))
-            if self.mode == "adaptive" and not graph["sample"] and graph["new_path"]:
+            # Mixed coverage can reveal a new combination of known edges.
+            # Only an unseen boundary projection needs a second full probe.
+            if self.mode == "adaptive" and not graph["sample"] and direct not in self.routes:
                 # A rare branch may never return. Sample once, then leave its
                 # coverage unresolved until a later sample observes it.
                 self.pending.add(direct)
                 self.resample.add(phase)
+            self.routes.update((fingerprint, direct))
         if self.mode == "adaptive" and len(self.steps) == self.steps.maxlen:
             # Preserve examples of sampled and uncommon paths ahead of
             # repeated partial routes, keeping the displayed order chronological.

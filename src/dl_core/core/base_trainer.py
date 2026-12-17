@@ -1860,7 +1860,8 @@ class BaseTrainer(ComponentDefaults, Optimization):
             with execution_scope(
                 component_type="metric_manager", component_name=name, phase=split
             ), torch.no_grad():
-                observe_inputs({"outputs": predictions, "batch": batch_data})
+                observe_inputs({"outputs": predictions, "batch": batch_data},
+                               critical_inputs=getattr(manager, "critical_inputs", None))
                 manager.update(split, predictions, batch_data)
 
     def _step(

@@ -75,6 +75,8 @@ pre{white-space:pre-wrap;background:#f0f4f6;padding:1rem}
 </style>
 <h1>Execution graph</h1>
 <p id="limits"></p><label>Rank and step <select id="steps"></select></label>
+<details><summary>Tracking coverage and metric windows by rank</summary>
+<pre id="tracking"></pre></details>
 <p id="status"></p><h2>Timeline</h2>
 <div id="timeline"></div><h2>Tensor flow</h2>
 <p>Select an invocation to filter incoming and outgoing edges.</p><pre id="edges"></pre>
@@ -86,6 +88,8 @@ pre{white-space:pre-wrap;background:#f0f4f6;padding:1rem}
 <script>
 const data=GRAPH_DATA, get=id=>document.getElementById(id), select=get('steps');
 get('limits').textContent=data.coverage+' Missing ranks '+JSON.stringify(data.missing_ranks);
+get('tracking').textContent=JSON.stringify(data.ranks.map(
+  r=>({rank:r.rank,tracking:r.tracking,metric_windows:r.metric_windows})),null,2);
 const steps=[];
 for(const rank of data.ranks) for(const step of rank.steps){
   select.add(new Option([rank.rank,step.phase,step.iteration,step.coverage].join(' · ')));

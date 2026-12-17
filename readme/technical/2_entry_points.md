@@ -80,6 +80,24 @@ about the cause of a stall. Native DDP collectives, compiled operations
 and cached aliases can be absent from the recording. Allow disk space for
 the decoded timeline and the temporary SQLite index used to compare ranks.
 
+Check `report.json` under `tensor_flow` for producer differences, unresolved
+observations and mismatched routes. The comparison uses phase, evaluation,
+iteration, normalized invocation order and dictionary keys. It reports
+producer evidence separately from collective mismatches. Unknown, ambiguous
+and mutated origins do not count as matches. When an evaluation has repeated
+iterations, the report compares the observed producer sets for that window
+instead of pairing local batch numbers. It flags windows exceeding 256
+distinct patterns per rank as truncated. Intentional rank-specific branches
+can produce genuine differences.
+
+The compressed timeline includes a path reference per profiled step and
+named metric windows. The decoded timeline expands these definitions.
+`execution_graph.html` retains bounded examples and shows the tracking
+summary and metric state updates. Packed metric collective events include
+the evaluation and contributing field names. For a blocked in-step call,
+inspect the last collective input record when available. A process can
+stop before its current path or outstanding history block is written.
+
 The other actions are `compact` to repack history and `delete` to remove
 an attempt. Only maintain a completed attempt after checking its path and
 preserving any evidence you need.

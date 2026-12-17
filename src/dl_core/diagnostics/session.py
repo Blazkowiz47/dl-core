@@ -75,31 +75,53 @@ def Session(
 
             settings = profile if isinstance(profile, dict) else {}
             profiler = stack.enter_context(Profiler(rank_dir, **settings))
+            profiler.recorder = recorder
 
         def collective(event: dict, critical: bool) -> None:
-            recorder.record(event, critical=critical)
+            if event.get("status") == "error":
+                recorder.record(event, critical=True)
+            else:
+                static = tuple(
+                    (k, tuple(v) if isinstance(v, list) else v)
+                    for k, v in event.items()
+                    if k not in ("time_ns", "iteration", "invocation", "group_seq", "duration_ns")
+                )
+                recorder.compact(
+                    event["kind"], static, (event["iteration"], event["invocation"],
+                                           event["group_seq"], event.get("duration_ns", 0)),
+                    event["time_ns"], critical,
+                )
             if profiler is not None and "duration_ns" in event:
                 profiler.collective(event)
 
-        stack.enter_context(observe_collectives(collective))
+        stack.enter_context(observe_collectives(collective, profiler))
 
         def record(status: str, ctx: ExecutionContext, error: BaseException | None) -> None:
             now = monotonic_ns()
-            event = {
-                "kind": "scope", "status": status, "time_ns": now, "rank": rank,
-                "phase": ctx.phase, "stage": ctx.stage_name, "iteration": ctx.iteration,
-                "component_type": ctx.component_type, "component_name": ctx.component_name,
-                "invocation": ctx.invocation, "batch_size": ctx.batch_size,
-            }
             starts = _starts.get()
+            elapsed = 0
             if status == "begin":
                 _starts.set((*starts, now))
             elif starts:
-                event["duration_ns"] = now - starts[-1]
+                elapsed = now - starts[-1]
                 _starts.set(starts[:-1])
             if error is not None:
-                event["error"] = f"{type(error).__name__}: {error}"
-            recorder.record(event, critical=status != "end")
+                recorder.record(dict(
+                    kind="scope", status=status, time_ns=now, rank=rank,
+                    phase=ctx.phase, stage=ctx.stage_name, iteration=ctx.iteration,
+                    component_type=ctx.component_type, component_name=ctx.component_name,
+                    invocation=ctx.invocation, batch_size=ctx.batch_size, duration_ns=elapsed,
+                    error=f"{type(error).__name__}: {error}",
+                ), critical=True)
+            else:
+                size = ctx.batch_size
+                recorder.compact(
+                    "scope", (status, rank, ctx.phase, ctx.stage_name, ctx.component_type,
+                              ctx.component_name, size is not None),
+                    (ctx.iteration, ctx.invocation, elapsed, 0) if size is None else
+                    (ctx.iteration, ctx.invocation, size, elapsed),
+                    now, status != "end",
+                )
             if profiler is not None:
                 profiler.record(status, ctx, error)
             if execution.sink is not None:

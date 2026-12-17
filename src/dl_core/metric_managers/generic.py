@@ -21,6 +21,7 @@ from dl_core.execution.monitoring import MetricResult, MetricStatus
 from dl_core.metric_states import MetricState
 from dl_core.metrics import BaseMetric
 from dl_core.profiling import observe_inputs
+from dl_core.profiling.profiler import observe_metric_update, observe_metric_window
 from .sync import MetricSyncCoordinator
 
 
@@ -233,6 +234,7 @@ class GenericMetricManager(BaseMetricManager):
                             count = len(value)
                     if count != 0:
                         state.update(inputs)
+                        observe_metric_update(split, self.instance_name, name)
             self.counts[split] += count if count is not None else 1
         except Exception as exc:
             self.errors[split] = exc.with_traceback(None)
@@ -290,6 +292,7 @@ class GenericMetricManager(BaseMetricManager):
             "evaluation_id": evaluation_id, "num_classes": self.num_classes,
             "bindings": self.bindings, "inputs": self.inputs, "outputs": self.output_names,
         }
+        observe_metric_window(plan, fields, self.counts[split])
         result = self.coordinator.compute(
             plan, self.counts[split], fields, finish, error=self.errors.get(split)
         )
@@ -309,7 +312,8 @@ class GenericMetricManager(BaseMetricManager):
     def reset_metrics(self, split: str) -> None:
         """Clear only the selected split at its window boundary."""
         super().reset_metrics(split)
-        for state in self.states[split].values():
+        for name, state in self.states[split].items():
+            observe_metric_update(split, self.instance_name, name, reset=True)
             state.reset()
         self.counts[split] = 0
         self.errors.pop(split, None)

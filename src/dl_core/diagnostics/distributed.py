@@ -26,6 +26,7 @@ _OPERATIONS = (
     "scatter_object_list", "broadcast_object_list",
 )
 _site = ContextVar[str]("collective_site", default="")
+_fields = ContextVar[tuple]("metric_fields", default=())
 _active = ContextVar("collective_observer", default=None)
 _patch_lock = Lock()
 _users = 0
@@ -33,12 +34,16 @@ _patches: dict[str, Callable] = {}
 
 
 @contextmanager
-def collective_site(name: str) -> Iterator[None]:
+def collective_site(
+    name: str, *, fields: tuple[str, ...] = (), evaluation: int | str | None = None,
+) -> Iterator[None]:
     """Identify a logical operation such as a manager's named metric output."""
     token = _site.set(name)
+    marker = _fields.set((fields, evaluation) if fields else ())
     try:
         yield
     finally:
+        _fields.reset(marker)
         _site.reset(token)
 
 
@@ -88,8 +93,9 @@ def _wrap(name: str, original: Callable) -> Callable:
 
 
 class _Observer:
-    def __init__(self, record: Callable) -> None:
+    def __init__(self, record: Callable, profiler: Any = None) -> None:
         self.record = record
+        self.profiler = profiler
         self.sequences: Counter[str] = Counter()
         self.lock = Lock()
         self.closed = False
@@ -124,6 +130,8 @@ class _Observer:
             "site": _site.get() or source, "source": source,
             "async_op": args.get("async_op", False),
         }
+        if binding := _fields.get():
+            event["metric_fields"], event["evaluation"] = binding
         if "op" in args:
             event["op"] = str(args["op"])
         for key in ("src", "dst", "group_src", "group_dst"):
@@ -137,6 +145,15 @@ class _Observer:
                 break
         event["time_ns"] = monotonic_ns()
         self.record({**event, "status": "enter"}, critical=True)
+        if self.profiler is not None and self.profiler.step is not None:
+            sources = self.profiler.step.collective(event, args)
+            if sources:
+                self.record({
+                    "kind": "collective_input", "rank": context.global_rank,
+                    "group": group_id, "group_seq": event["group_seq"], "site": event["site"],
+                    "iteration": context.iteration, "invocation": context.invocation,
+                    "sources": sources, "time_ns": monotonic_ns(),
+                }, critical=True)
         return event
 
     def finish(self, event: dict, status: str, error: BaseException | None = None) -> None:
@@ -155,10 +172,10 @@ class _Observer:
 
 
 @contextmanager
-def observe_collectives(record: Callable) -> Iterator[None]:
+def observe_collectives(record: Callable, profiler: Any = None) -> Iterator[None]:
     """Install shared wrappers only while at least one recording scope is active."""
     global _users
-    observer = _Observer(record)
+    observer = _Observer(record, profiler)
     with _patch_lock:
         if not _users and dist.is_available():
             wrappers = {

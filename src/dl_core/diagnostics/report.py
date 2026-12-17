@@ -23,6 +23,7 @@ from .session import attempt_lock
 _COMPARE = (
     "members", "operation", "op", "src", "dst", "group_src", "group_dst",
     "phase", "stage", "component_type", "component_name", "site", "dtype", "device",
+    "metric_fields", "evaluation",
 )
 
 
@@ -35,7 +36,128 @@ def compare_ranks(histories: dict[int, Iterable[dict]]) -> dict[str, Any]:
             "CREATE TABLE calls (name TEXT, seq INTEGER, rank INTEGER, position INTEGER, "
             "event TEXT, PRIMARY KEY(name, seq, rank)) WITHOUT ROWID"
         )
+        index.execute(
+            "CREATE TABLE paths (phase TEXT, evaluation INTEGER, iteration INTEGER, "
+            "rank INTEGER, seq INTEGER, step INTEGER, route TEXT, edges TEXT)"
+        )
         return _summarize(histories, index)
+
+
+def _compare_paths(index: sqlite3.Connection) -> dict:
+    """Compare complete producer sets. Never align uneven shards by local batch index."""
+    result = {
+        "first_difference": None, "differences": 0, "comparable": 0,
+        "unknown": 0, "unpaired": 0, "different_routes": 0,
+        "window_pattern_changes": 0, "first_window_change": None, "truncated_windows": 0,
+    }
+    # Collapse duplicate routes on disk before reading a potentially long
+    # evaluation. Multiple observations of a training iteration on one rank
+    # cannot establish one-to-one batch correspondence across ranks.
+    rows = index.execute("""
+        WITH patterns AS (
+            SELECT phase, evaluation, iteration, rank, MIN(seq) AS first_seq,
+                   MIN(step) AS step, route, edges, COUNT(*) AS n
+            FROM paths GROUP BY phase, evaluation, iteration, rank, route, edges
+        )
+        SELECT phase, evaluation, iteration, rank, step, route, edges,
+               SUM(n) OVER (PARTITION BY phase, evaluation, iteration, rank)
+        FROM patterns ORDER BY MIN(first_seq) OVER (PARTITION BY phase, evaluation, iteration),
+            phase, evaluation, iteration, rank, step
+    """)
+    for key, batch in groupby(rows, lambda row: row[:3]):
+        phase, evaluation, iteration = key
+        observations: dict[int, dict] = {}
+        repeated = False
+        truncated = False
+        for _, _, _, rank, step, route, edges, count in batch:
+            repeated |= count > 1
+            patterns = observations.setdefault(rank, {})
+            # Limit distinct examples retained for a single evaluation window.
+            if len(patterns) < 256:
+                patterns[(route, edges)] = step
+            else:
+                truncated = True
+        if truncated:
+            result["truncated_windows"] += 1
+            continue
+        if len(observations) < 2:
+            result["unpaired"] += 1
+            continue
+        location = dict(phase=phase, evaluation=evaluation, iteration=iteration)
+        if repeated:
+            result["unpaired"] += 1
+            patterns = {}
+            for rank, observed in observations.items():
+                known = {}
+                for (route, edges), step in observed.items():
+                    path = json.loads(edges)
+                    for producer, output, consumer, name, evidence, _ in path:
+                        if evidence in ("unknown", "ambiguous", "mutated"):
+                            result["unknown"] += 1
+                            continue
+                        known.setdefault((route, consumer, name), {}).setdefault(
+                            (producer, output), (step, evidence)
+                        )
+                if known:
+                    patterns[rank] = known
+            if len(patterns) > 1:
+                for route, consumer, name in sorted(set.intersection(*(set(v) for v in patterns.values()))):
+                    observed = {r: p[route, consumer, name] for r, p in patterns.items()}
+                    if len({frozenset(sources) for sources in observed.values()}) == 1:
+                        continue
+                    result["window_pattern_changes"] += 1
+                    if result["first_window_change"] is None:
+                        calls = json.loads(route)
+                        result["first_window_change"] = {
+                            **location, "consumer": calls[consumer], "input": name,
+                            "ranks": {str(r): [
+                                dict(ordinal=p, producer=calls[p], output=k, step=s, evidence=e)
+                                for (p, k), (s, e) in sources.items()
+                            ] for r, sources in observed.items()},
+                        }
+                    break
+            continue
+        routes = {next(iter(paths))[0] for paths in observations.values()}
+        if len(routes) != 1:
+            result["different_routes"] += 1
+            continue
+        calls = json.loads(routes.pop())
+        inputs: dict[tuple, dict] = {}
+        for rank, observed in observations.items():
+            (_, edges), step = next(iter(observed.items()))
+            for producer, output, consumer, name, evidence, operation in json.loads(edges):
+                origins = inputs.setdefault((consumer, name), {})
+                sources = origins.setdefault(str(rank), [])
+                sources.append(dict(
+                    producer=producer, component=calls[producer] if producer is not None else None,
+                    output=output, evidence=evidence, operation=operation, step=step,
+                ))
+        for (consumer, name), origins in sorted(inputs.items()):
+            if len(origins) != len(observations) or any(
+                source["evidence"] in ("unknown", "ambiguous", "mutated")
+                for sources in origins.values() for source in sources
+            ):
+                result["unknown"] += 1
+                continue
+            result["comparable"] += 1
+            producers = {frozenset((e["producer"], e["output"]) for e in sources)
+                         for sources in origins.values()}
+            if len(producers) > 1:
+                result["differences"] += 1
+                if result["first_difference"] is None:
+                    downstream = {}
+                    for rank, paths in observations.items():
+                        _, edges = next(iter(paths))
+                        affected = {consumer}
+                        for source, _, target, _, kind, _ in json.loads(edges):
+                            if source in affected and kind not in ("unknown", "ambiguous", "mutated"):
+                                affected.add(target)
+                        downstream[str(rank)] = [calls[i] for i in sorted(affected - {consumer})]
+                    result["first_difference"] = {
+                        **location, "consumer": calls[consumer], "ordinal": consumer,
+                        "input": name, "ranks": origins, "downstream": downstream,
+                    }
+    return result
 
 
 def _summarize(histories: dict[int, Iterable[dict]], index: sqlite3.Connection) -> dict[str, Any]:
@@ -71,6 +193,15 @@ def _summarize(histories: dict[int, Iterable[dict]], index: sqlite3.Connection) 
                 expected.update(range(event["world_size"]))
                 if status == "end":
                     summary["status"] = "finished"
+            elif kind == "tensor_path" and not event["failed"]:
+                index.execute(
+                    "INSERT INTO paths VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (event["phase"], event["evaluation"], event["iteration"], rank,
+                     event["seq"], event["step"], json.dumps(event["route"]),
+                     json.dumps(event["edges"])),
+                )
+            elif kind == "collective_input":
+                summary["last_collective_input"] = event
             elif kind == "scope":
                 if status == "begin":
                     summary["last_scope"] = event
@@ -96,6 +227,7 @@ def _summarize(histories: dict[int, Iterable[dict]], index: sqlite3.Connection) 
                     summary["unknown_groups"] += 1
                 if status == "enter":
                     summary["last_entered"] = event
+                    summary.pop("last_collective_input", None)
                     summary["status"] = "waiting"
                 elif status == "return":
                     summary["status"] = "returned"
@@ -169,6 +301,7 @@ def _summarize(histories: dict[int, Iterable[dict]], index: sqlite3.Connection) 
                     break
     return {
         "first_divergence": first, "ranks": ranks, "slowest_component": slowest,
+        "tensor_flow": _compare_paths(index),
         "coverage": coverage,
     }
 
@@ -242,6 +375,21 @@ def report_attempt(attempt: Path) -> dict[str, Any]:
             html.append(f"<p>Missing call from ranks {mismatch['missing']}</p>")
     else:
         html.append("<h2>No divergence found among recorded collectives</h2>")
+    flow = summary["tensor_flow"]
+    html.append(f"<h2>Tensor flow</h2><p>{flow['differences']} producer differences "
+                f"across {flow['comparable']} comparable inputs. "
+                f"{flow['unknown']} unresolved observations. "
+                f"{flow['window_pattern_changes']} windows with different observed patterns. "
+                "Rank-specific branches can be intentional.</p>")
+    if flow["first_window_change"]:
+        html.append("<h3>First window with different producer sets</h3><pre>" +
+                    escape(json.dumps(flow["first_window_change"], indent=2)) + "</pre>")
+    if flow["truncated_windows"]:
+        html.append(f"<p>Skipped {flow['truncated_windows']} windows exceeding the "
+                    "256-pattern limit per rank.</p>")
+    if flow["first_difference"]:
+        html.append("<h3>First observed producer difference</h3><pre>" +
+                    escape(json.dumps(flow["first_difference"], indent=2)) + "</pre>")
     html.append("<table><tr><th>Rank</th><th>Status</th><th>First divergent call</th>"
                 "<th>Last entered</th><th>Last completed</th><th>First failure</th></tr>")
     for rank, state in summary["ranks"].items():

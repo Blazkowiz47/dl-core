@@ -572,6 +572,12 @@ diagnostics:
     initial_steps: 3
     interval: 100
     jitter: 0.2
+    critical_paths:
+      enabled: true
+      distributed: true
+      metric_states: true
+      backward: true
+      criterions: true
 ```
 
 Adaptive recording can drop routine events under pressure. Inspect reported
@@ -582,6 +588,44 @@ samples the first steps in each phase, new routes and periodic steps.
 Samples establish observed routes only. Host timings include submission
 time for asynchronous work. Set `diagnostics.profile.cuda: true`
 to sample CUDA timings on supported hardware. See [offline reports](2_entry_points.md#diagnostics-for-one-training-attempt).
+
+All the settings above are optional. During adaptive profiling, the first
+visit to a trainer or metric preparation region can also be traced. A region
+is the code between component boundaries within a phase and stage. The
+profiler learns which regions produce inputs for enabled consumers. It
+follows dependencies upstream through observed component calls, keeps
+tracing critical transformations and uses tensor identity for direct calls.
+Other observed transformations receive occasional probes and extra coverage
+after a producer change. A previously unseen operation may remain unresolved
+on its first execution. Setting `critical_paths.enabled: false` disables
+automatic promotion. It leaves ordinary sampling and collective recording on.
+
+To override the learned policy, use configured instance names or existing
+execution stage labels under `diagnostics.profile.overrides`.
+
+```yaml
+diagnostics:
+  profile:
+    overrides:
+      criterions.contrastive: {mode: continuous}
+      models.encoder: {mode: direct}
+      stages.teacher_update: {mode: continuous}
+```
+
+Component selectors use `models`, `criterions`, `optimizers` (backward),
+`trainers`, `metric_managers` or `metric_states`. For a consumer, `continuous`
+promotes its observed incoming transformations after discovery. `direct`
+suppresses promotion through that consumer and `adaptive` leaves it sampled.
+Another consumer can still promote a shared region. A stage override applies
+within the named stage. A custom metric manager can declare
+`critical_inputs = {"logits", "batch.label"}` to select outputs and batch
+paths. The generic manager observes its configured state bindings automatically.
+These settings do not require new trainer steps or component wrappers.
+
+Global `profile.mode` supports `route` for calls, `direct` for identities,
+`adaptive` for learned coverage and `detailed` for continuous inter-component
+operations. Model internals are opaque. Unique storage matches are inferred
+and can be unavailable for inference tensors. No tensor values are recorded.
 
 ## Reproducibility
 

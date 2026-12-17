@@ -129,6 +129,15 @@ graph size, retained tensors, step overhead and peak memory. Check inclusive
 versus exclusive CPU and sampled CUDA times against timed injected delays.
 A sampled miss must not appear as a verified unchanged path.
 
+Use `uv run python scripts/benchmark_critical_paths.py` to repeat the mixed
+workload. Add `--device cuda` for a CUDA environment. A producer switches
+for one step inside a previously stable transformation feeding a criterion.
+An unrelated callback consumes a longer chain of transformations. Check the
+switch count and timing against continuous detail and recorder-only mode.
+The probe verifies output equality and rejects incorrect attributions.
+Run `tests/test_critical_paths.py` for the reverse dependency walk, explicit
+overrides, live operands, accumulated metric windows and offline comparison.
+
 ### P07. Optimizers, budgets and precision
 
 Compare deterministic updates to an independent reference with equivalent

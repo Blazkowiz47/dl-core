@@ -162,7 +162,10 @@ class MetricSyncCoordinator:
                 # A signed flag wins the same reduction in either direction.
                 flags = packed.isnan().to(dtype)
                 packed = torch.stack((packed, -flags if op == "min" else flags))
-            with collective_site(f"{site}/{op}/{','.join(names)}"):
+            with collective_site(
+                f"{site}/{op}/{','.join(names)}",
+                fields=tuple(names), evaluation=plan.get("evaluation_id"),
+            ):
                 dist.all_reduce(packed, op=_OPS[op], group=group)
             if rank == 0:
                 if track_nan:
@@ -189,7 +192,9 @@ class MetricSyncCoordinator:
                 part = flat[offset : offset + width]
                 send.zero_()
                 send[: part.numel()].copy_(part)
-                with collective_site(f"{site}/gather/{name}"):
+                with collective_site(
+                    f"{site}/gather/{name}", fields=(name,), evaluation=plan.get("evaluation_id"),
+                ):
                     if nccl:
                         # Older NCCL backends lack gather-to-root.
                         dist.all_gather(receive, send, group=group)

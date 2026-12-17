@@ -89,7 +89,8 @@ def test_adaptive_overflow_gaps_split_around_ring(
 
 
 @pytest.mark.parametrize("torn", [False, True])
-def test_live_wait_and_kill_during_wrap(tmp_path: Path, torn: bool) -> None:
+@pytest.mark.parametrize("compact", [False, True])
+def test_live_wait_and_kill_during_wrap(tmp_path: Path, torn: bool, compact: bool) -> None:
     # Publish a witness outside the recorder before blocking. For the second
     # case, break the next slot's write precisely before publication.
     program = """
@@ -102,8 +103,13 @@ directory = Path(sys.argv[1])
 writer = recorder.Recorder(directory, ring_size=3)
 writer.record({"kind": "failure", "message": "first"})
 writer.record({"kind": "failure", "message": "second"})
+def enter(i):
+    if sys.argv[3] == "True":
+        fields = (("kind", "collective"), ("status", "enter"))
+        return writer.compact("collective", fields, (1, 2, i, 0), i, critical=True)
+    return writer.record({"kind": "collective", "status": "enter", "group_seq": i}, True)
 for i in range(15):
-    seq = writer.record({"kind": "collective", "status": "enter", "group_seq": i}, True)
+    seq = enter(i)
 def wait():
     (directory / "witness").write_text(str(seq))
     sleep(30)
@@ -114,11 +120,11 @@ if sys.argv[2] == "True":
         writer._ring[offset + 8:offset + 24] = body[8:24]
         wait()
     writer._publish = partial
-    writer.record({"kind": "collective", "status": "enter", "group_seq": 15}, True)
+    enter(15)
 else:
     wait()
 """
-    child = subprocess.Popen([sys.executable, "-c", program, str(tmp_path), str(torn)])
+    child = subprocess.Popen([sys.executable, "-c", program, str(tmp_path), str(torn), str(compact)])
     try:
         witness = tmp_path / "witness"
         deadline = monotonic() + 10

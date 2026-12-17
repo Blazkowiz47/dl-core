@@ -27,6 +27,11 @@ were checked against each source module and bundled template.
 
 ## Cost of the default diagnostics
 
+This table records the original M1–M6 implementation before compact scope
+encoding and adaptive critical path discovery. For the current policy, run
+`scripts/benchmark_training_diagnostics.py` for integrated training and
+`scripts/benchmark_critical_paths.py` for selective observation.
+
 The [integrated CPU probe](evidence/p01-integrated.json) ran 40 steps per
 trial with a real model, separate criterion and ten SGD updates. Each cell
 is the median in microseconds per step over eight rotated trials.
@@ -46,6 +51,27 @@ For latency-sensitive runs, compare `diagnostics.profile: false` with
 the rank history and critical event ring.
 
 ## Evidence by protocol
+
+### Critical path follow-up
+
+The follow-up used `8518c71` as the baseline. On the single-threaded
+integrated CPU benchmark, median paired overhead on wide steps was 16.1%
+before and 14.2% after the change. The recorder alone measured 7.1% and
+4.5% respectively. The new profiler detected the one-step producer switch
+on all nine repeats of the mixed callback benchmark. Its median step took
+400 µs, compared with 695 µs for continuous detail. The earlier adaptive
+profiler took 351 µs and missed the switch in all nine repeats.
+
+The synthetic all-critical workload reached 880/880 observed changes
+including single-step excursions. It cost 1,046 µs per step on a single
+L40S, compared with 833 µs for the earlier region-adaptive prototype that
+detected 840/880 changes. When nearly every transformation feeds a critical
+consumer, selective tracking can approach the cost of continuous tracing.
+Uneven two-rank CPU validation with shared metric states measured 3.5%
+median overhead across 24 trials. The middle half ranged from −1.6% to
+9.9%. These experiments did not measure multi-GPU communication.
+
+### Original milestone checks
 
 Task IDs identify the implementation areas under review. Each row gives
 the scope of the evidence and the owner of the outstanding work. The linked

@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 import weakref
 
 import torch
-from torch.utils._python_dispatch import TorchDispatchMode
+from torch.utils._python_dispatch import TorchDispatchMode, _get_current_dispatch_mode
 
 from dl_core.execution import ExecutionContext, current_context
+from .critical import CriticalPaths
 
 
 def _tensors(value: Any, path: str = "") -> Iterator[tuple[str, torch.Tensor]]:
@@ -31,6 +33,13 @@ def _version(tensor: torch.Tensor) -> int | None:
         return None  # Inference tensors do not have version counters.
 
 
+@lru_cache(maxsize=1024)
+def _operation(func: Any) -> tuple[str, bool, bool]:
+    """Cache immutable operator metadata without retaining operands."""
+    schema = func._schema
+    return str(func), schema.is_mutable, any(v.alias_info is not None for v in schema.returns)
+
+
 @dataclass
 class _Source:
     ref: weakref.ReferenceType[torch.Tensor]
@@ -38,19 +47,35 @@ class _Source:
     version: int | None
     kind: str
     operation: str | None = None
+    regions: frozenset[tuple] = frozenset()
 
 
 class Step(TorchDispatchMode):
     """Keep tensor identities local to one step, persisting only plain metadata."""
 
-    def __init__(self, ctx: ExecutionContext, batch: Any, reason: str | None, mode: str) -> None:
+    def __init__(
+        self, ctx: ExecutionContext, batch: Any, reason: str | None, mode: str,
+        policy: CriticalPaths | None = None,
+    ) -> None:
         super().__init__()
         self.mode = mode
         self.trainer = ctx.invocation
+        self.evaluation = (ctx.state.evaluation_id + 1 if ctx.state is not None
+                           and ctx.phase in ("validation", "test") else 0)
+        self.policy = policy
+        self.region: tuple | None = None
+        self.parents: list[tuple[ExecutionContext, tuple | None]] = []
+        self.parent = ctx
+        self.before: list[tuple | None] = []
+        self.selected: set[int] = set()
+        self.dependencies: list[frozenset[tuple]] = []
+        self.active = self.installed = False
+        self.outer = _get_current_dispatch_mode() if policy is not None else None
         self.sources: dict[int, _Source] = {}
         self.calls: dict[int, dict] = {}
         self.graph = {
             "phase": ctx.phase, "iteration": ctx.iteration, "invocation": ctx.invocation,
+            "evaluation": self.evaluation,
             "sample": reason, "coverage": "extended" if reason else "partial",
             "nodes": [], "edges": [], "scalar_conversions": 0, "failed": False,
         }
@@ -59,8 +84,54 @@ class Step(TorchDispatchMode):
         if mode != "route":
             self._register(0, batch)
 
+    def switch(self, region: tuple | None = None) -> None:
+        """Install dispatch only in selected gaps. Never pop a user-owned mode."""
+        self.region = region
+        enabled = False
+        if region is not None and self.policy is not None:
+            policy = self.policy
+            policy.visits += 1
+            new = region not in policy.regions and len(policy.regions) < 4096
+            if new:
+                policy.regions.add(region)
+            override = policy.override(*region[1:4])
+            probe = policy.watch.get(region)
+            if probe and policy.step >= probe[0]:
+                # A branch may disappear before its next probe.
+                policy.watch[region] = policy.step + policy.rng.randint(9, 17), probe[1], probe[2]
+            enabled = override == "continuous" or (override != "direct" and (
+                bool(self.graph["sample"]) or region in policy.pinned or new
+                or bool(probe and (policy.step >= probe[0] or policy.step <= probe[1]))
+            ))
+        if self.installed != enabled:
+            top = _get_current_dispatch_mode()
+            if self.installed and top is self:
+                self.__exit__(None, None, None)
+                self.installed = False
+            elif enabled and top is self.outer:
+                self.__enter__()
+                self.installed = True
+            elif enabled:
+                self.graph["dispatch_skipped"] = True
+        self.active = enabled and self.installed
+        if self.active:
+            self.policy.traced += 1
+
+    def resume(self, previous: tuple = ()) -> None:
+        """Use the preceding call and its ordinal, known before the next operation."""
+        ctx = self.parent
+        if ctx.invocation == self.trainer or ctx.component_type == "metric_manager":
+            self.switch((ctx.phase, ctx.component_type, ctx.component_name, ctx.stage_name,
+                         len(self.calls), previous))
+        else:
+            self.switch()
+
     def enter(self, ctx: ExecutionContext, now: int) -> None:
         """Correlate component invocations with the recorder's monotonic timeline."""
+        if self.policy is not None:
+            self.parents.append((self.parent, self.region))
+            self.parent = ctx
+            self.resume()
         if ctx.invocation == self.trainer or ctx.invocation in self.calls:
             return
         node = {
@@ -72,6 +143,9 @@ class Step(TorchDispatchMode):
 
     def exit(self, ctx: ExecutionContext, elapsed: int, status: str) -> None:
         """Add host duration without retaining the exception or context."""
+        if self.policy is not None:
+            self.parent, _ = self.parents.pop()
+            self.resume((ctx.component_type, ctx.component_name, ctx.stage_name))
         if ctx.invocation in self.calls:
             self.calls[ctx.invocation].update(duration_ns=elapsed, status=status)
 
@@ -107,18 +181,89 @@ class Step(TorchDispatchMode):
         if self.mode != "route" and ctx is not None and ctx.invocation in self.calls:
             self._register(ctx.invocation, outputs)
 
-    def inputs(self, inputs: Any) -> None:
+    def _infer_view(self, tensor: torch.Tensor) -> _Source | None:
+        """Allow one live, unchanged, covering producer. Never compare raw pointers."""
+        if tensor.layout != torch.strided or not tensor.numel() or tensor.is_meta:
+            return None
+        try:
+            storage = tensor.untyped_storage()
+            candidate = None
+            for source in self.sources.values():
+                original = source.ref()
+                if (original is None or original.layout != torch.strided
+                        or original.untyped_storage() is not storage):
+                    continue
+                if (candidate or source.kind != "direct" or original.dtype != tensor.dtype
+                        or not original.is_contiguous() or source.version is None
+                        or _version(original) != source.version):
+                    return None
+                lo = tensor.storage_offset()
+                hi = lo + sum((n - 1) * s for n, s in zip(tensor.shape, tensor.stride()))
+                start = original.storage_offset()
+                if lo < start or hi >= start + original.numel():
+                    return None
+                candidate = source
+            if candidate:
+                return _Source(weakref.ref(tensor), candidate.origins, _version(tensor), "inferred")
+        except (RuntimeError, NotImplementedError):
+            return None
+        return None
+
+    def inputs(self, inputs: Any, critical_inputs: set[str] | None = None) -> None:
         """Emit explicit unknowns where no live producer identity is available."""
         ctx = current_context()
         if self.mode == "route" or ctx is None or ctx.invocation not in self.calls:
             return
+        before = self.parents[-1][1] if self.parents else self.region
+        self._connect(ctx.invocation, inputs, before, critical_inputs)
+
+    def collective(self, event: dict, args: dict) -> tuple:
+        """Attach only tensor operands, after the critical entry is visible."""
+        if self.mode == "route":
+            return ()
+        operands = {k: v for k, v in args.items() if k in (
+            "input", "input_tensor", "input_list", "input_tensor_list", "scatter_list",
+        )}
+        if "tensor" in args and event["operation"] != "scatter":
+            operands["tensor"] = args["tensor"]
+        if not operands:
+            return ()
+        invocation = -len(self.calls)
+        node = {
+            "type": "collective", "name": event["site"], "invocation": invocation,
+            "stage": event["stage"], "group": event["group"], "group_seq": event["group_seq"],
+            "operation": event["operation"],
+        }
+        self.calls[invocation] = node
+        self.graph["nodes"].append(node)
+        start = len(self.before)
+        self._connect(invocation, operands, self.region, None)
+        # A blocked call may never reach step finalization. Use local ordinals
+        # so a repeated call reuses one definition across the entire run.
+        positions = {call: i for i, call in enumerate(self.calls)}
+        return tuple(
+            (e["input"], positions.get(e["producer"]), e["output"], e["kind"], e["operation"],
+             self.calls.get(e["producer"], {}).get("name"))
+            for e in self.graph["edges"][start:]
+        )
+
+    def _connect(
+        self, consumer: int, inputs: Any, before: tuple | None, critical_inputs: set[str] | None,
+    ) -> None:
         for key, tensor in _tensors(inputs):
             source = self._lookup(tensor)
+            if source is None and self.policy is not None:
+                source = self._infer_view(tensor)
             origins = sorted(source.origins) if source else [(None, None)]
             for invocation, output in origins:
+                if critical_inputs and (key in critical_inputs or
+                                        key.removeprefix("outputs.") in critical_inputs):
+                    self.selected.add(len(self.before))
+                self.before.append(before)
+                self.dependencies.append(source.regions if source else frozenset())
                 self.graph["edges"].append({
                     "producer": invocation, "output": output,
-                    "consumer": ctx.invocation, "input": key,
+                    "consumer": consumer, "input": key,
                     "kind": source.kind if source else "unknown",
                     "operation": source.operation if source else None,
                 })
@@ -128,15 +273,26 @@ class Step(TorchDispatchMode):
     ) -> Any:
         ctx = current_context()
         kwargs = kwargs or {}
-        if ctx is None or ctx.invocation != self.trainer:
+        if ctx is None or not self.active:
             return func(*args, **kwargs)
         origins = set()
         kinds = set()
-        for _, tensor in _tensors((args, kwargs)):
+        regions = {self.region} if self.region else set()
+        # Most trainer operations are unary or binary with scalar options.
+        # Reserve recursive dictionary and sequence walking for structured calls.
+        if not kwargs and len(args) <= 2 and all(
+            isinstance(arg, torch.Tensor) or type(arg) in (int, float, bool, type(None))
+            for arg in args
+        ):
+            tensors = (arg for arg in args if isinstance(arg, torch.Tensor))
+        else:
+            tensors = (tensor for _, tensor in _tensors((args, kwargs)))
+        for tensor in tensors:
             source = self._lookup(tensor)
             if source:
                 origins.update(source.origins)
                 kinds.add(source.kind)
+                regions.update(source.regions)
             else:
                 kinds.add("unknown")
         result = func(*args, **kwargs)
@@ -145,24 +301,33 @@ class Step(TorchDispatchMode):
         if func is torch.ops.aten._local_scalar_dense.default:
             self.graph["scalar_conversions"] += 1
             return result
-        if func._schema.is_mutable or "mutated" in kinds:
+        operation, mutable, alias = _operation(func)
+        if mutable or "mutated" in kinds:
             kind = "mutated"
         elif "ambiguous" in kinds or "unknown" in kinds:
             kind = "ambiguous"
-        elif any(value.alias_info is not None for value in func._schema.returns):
+        elif alias:
             kind = "alias"
         else:
             kind = "derived"
-        for _, tensor in _tensors(result):
+        results = (result,) if isinstance(result, torch.Tensor) else (
+            tensor for _, tensor in _tensors(result)
+        )
+        for tensor in results:
             self.sources[id(tensor)] = _Source(
-                weakref.ref(tensor), origins, _version(tensor), kind, str(func),
+                weakref.ref(tensor), origins, _version(tensor), kind, operation, frozenset(regions),
             )
         return result
 
     def fingerprint(self, direct: bool = False) -> tuple:
         """Normalize global invocation numbers without conflating repeated calls."""
         indexes = {invocation: i for i, invocation in enumerate(self.calls)}
-        route = tuple((n["type"], n["name"], n.get("stage")) for n in self.calls.values())
+        route = tuple(
+            (n["type"], n["name"], n.get("stage"), n["group"], n["operation"])
+            if n["type"] == "collective" and "group" in n else
+            (n["type"], n["name"], n.get("stage"))
+            for n in self.calls.values()
+        )
         edges = []
         for edge in self.graph["edges"]:
             consumer = (indexes[edge["consumer"]], edge["input"])
@@ -170,6 +335,6 @@ class Step(TorchDispatchMode):
                 handoff = (None, None, *consumer)
             else:
                 handoff = (indexes.get(edge["producer"]), edge["output"], *consumer)
-            if not edges or edges[-1] != handoff:
+            if not direct or not edges or edges[-1] != handoff:
                 edges.append(handoff)
         return self.graph["phase"], route, tuple(edges)
