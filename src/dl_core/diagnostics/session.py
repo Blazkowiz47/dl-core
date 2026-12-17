@@ -63,7 +63,6 @@ def Session(
     }
     attempt.mkdir(parents=True, exist_ok=True)
     with ExitStack() as stack:
-        stack.callback(_starts.reset, _starts.set(()))
         stack.enter_context(attempt_lock(attempt, writing=True))
         rank_dir.mkdir(parents=True, exist_ok=False)
         recorder = Recorder(rank_dir, **options)
@@ -76,6 +75,8 @@ def Session(
             settings = profile if isinstance(profile, dict) else {}
             profiler = stack.enter_context(Profiler(rank_dir, **settings))
             profiler.recorder = recorder
+        else:
+            stack.callback(_starts.reset, _starts.set(()))
 
         def collective(event: dict, critical: bool) -> None:
             if event.get("status") == "error":
@@ -98,13 +99,17 @@ def Session(
 
         def record(status: str, ctx: ExecutionContext, error: BaseException | None) -> None:
             now = monotonic_ns()
-            starts = _starts.get()
             elapsed = 0
-            if status == "begin":
-                _starts.set((*starts, now))
-            elif starts:
-                elapsed = now - starts[-1]
-                _starts.set(starts[:-1])
+            if profiler is not None:
+                if status != "begin":
+                    elapsed = now - profiler.scope_start_ns
+            else:
+                starts = _starts.get()
+                if status == "begin":
+                    _starts.set((*starts, now))
+                elif starts:
+                    elapsed = now - starts[-1]
+                    _starts.set(starts[:-1])
             if error is not None:
                 recorder.record(dict(
                     kind="scope", status=status, time_ns=now, rank=rank,
@@ -123,7 +128,7 @@ def Session(
                     now, status != "end",
                 )
             if profiler is not None:
-                profiler.record(status, ctx, error)
+                profiler.record(status, ctx, error, now)
             if execution.sink is not None:
                 execution.sink(status, ctx, error)
 

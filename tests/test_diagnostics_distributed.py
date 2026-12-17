@@ -176,12 +176,13 @@ def test_wrong_group_order_skips_gaps_and_participation() -> None:
     assert any("native DDP" in warning for warning in skipped["coverage"])
 
 
+@pytest.mark.parametrize("profile", [False, True])
 def test_interleaved_scopes_keep_independent_start_times(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profile: bool,
 ) -> None:
     ticks = iter([0, 10, 20, 40, 80, 90])
     monkeypatch.setattr("dl_core.diagnostics.session.monotonic_ns", ticks.__next__)
-    with Session(ExecutionContext(), tmp_path, profile=False):
+    with Session(ExecutionContext(), tmp_path, profile=profile):
         left, right = copy_context(), copy_context()
         first = execution_scope(component_type="metric", component_name="one")
         second = execution_scope(component_type="metric", component_name="two")

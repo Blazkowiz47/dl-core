@@ -132,7 +132,7 @@ class _Times:
         }
 
 
-@dataclass
+@dataclass(slots=True)
 class _Frame:
     label: str
     start: int
@@ -178,7 +178,8 @@ class Profiler:
         self.resample: set[str] = set()
         self.routes: set[tuple] = set()
         self._frames: ContextVar[tuple[_Frame, ...]] = ContextVar("timing_stack", default=())
-        self.times: dict[str, _Times] = {}
+        self._times: dict[str, _Times] = {}
+        self._pending_times: list[tuple[str, int, int]] = []
         self.events: deque[tuple[_Times, Any, Any]] = deque()
         self.rank = 0
         self.world_size = 1
@@ -281,9 +282,34 @@ class Profiler:
                     break
         self.steps.append(graph)
 
-    def record(self, status: str, ctx: ExecutionContext, error: BaseException | None) -> None:
-        """Receive paired begin and return/exception events from the session."""
-        now = monotonic_ns()
+    @property
+    def scope_start_ns(self) -> int:
+        """Return the current task's start time before the recorder publishes its exit."""
+        return self._frames.get()[-1].start
+
+    @property
+    def times(self) -> dict[str, _Times]:
+        """Include all completed scopes when inspecting or exporting timing statistics."""
+        if self._pending_times:
+            self._flush_times()
+        return self._times
+
+    def _flush_times(self) -> None:
+        # Preserve completion order for the shared quantile sampling RNG.
+        for label, elapsed, child_ns in self._pending_times:
+            timing = self._times.get(label)
+            if timing is None:
+                timing = self._times[label] = _Times()
+            timing.add(elapsed, child_ns, self.quantile_rng)
+        self._pending_times.clear()
+
+    def record(
+        self, status: str, ctx: ExecutionContext, error: BaseException | None,
+        now: int | None = None,
+    ) -> None:
+        """Use the recorder's timestamp when present, or time a standalone scope."""
+        if now is None:
+            now = monotonic_ns()
         frames = self._frames.get()
         if status == "begin":
             self.rank = ctx.global_rank
@@ -318,16 +344,15 @@ class Profiler:
                 parent.child_ns += now - parent.child_start
         if frame.children:
             frame.child_ns += now - frame.child_start
-        if frame.label not in self.times:
-            self.times[frame.label] = _Times()
-        timing = self.times[frame.label]
-        timing.add(elapsed, frame.child_ns, self.quantile_rng)
+        self._pending_times.append((frame.label, elapsed, frame.child_ns))
+        if len(self._pending_times) >= 4096:
+            self._flush_times()
         if self.step is not None:
             self.step.exit(ctx, elapsed, status)
         if frame.event is not None:
             end = torch.cuda.Event(enable_timing=True)
             end.record()
-            self.events.append((timing, frame.event, end))
+            self.events.append((self.times[frame.label], frame.event, end))
 
     def _drain(self, wait: bool = False) -> None:
         while self.events:
@@ -345,7 +370,9 @@ class Profiler:
         if event["status"] == "return":
             duration = event["duration_ns"]
             label = f"communication:{event['operation']}"
-            timing = self.times.setdefault(label, _Times())
+            timing = self.times.get(label)
+            if timing is None:
+                timing = self._times[label] = _Times()
             timing.add(duration, 0, self.quantile_rng)
             frames = self._frames.get()
             if frames and not frames[-1].children:

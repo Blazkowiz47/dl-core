@@ -17,6 +17,7 @@ from .specs import (
     ListSpec,
     TensorInput,
     TensorSpec,
+    _Fields,
     resolve_contract,
 )
 
@@ -170,6 +171,15 @@ def validate_contract(
     The default checks a bounded sample of tensor values. Use scan=True for
     exhaustive bounds checks, or scan=False for metadata only.
     """
+    # Plain key contracts need no invocation state. Fall through for rich
+    # error context on missing keys and for any field with a specification.
+    if type(declaration) is _Fields and type(value) is dict:
+        for key, spec in declaration.items():
+            if spec is not None or key not in value:
+                break
+        else:
+            return {} if bindings is None else bindings
+
     context = current_context()
     if batch_size is None and context is not None:
         batch_size = context.batch_size

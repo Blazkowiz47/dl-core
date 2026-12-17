@@ -589,6 +589,19 @@ Samples establish observed routes only. Host timings include submission
 time for asynchronous work. Set `diagnostics.profile.cuda: true`
 to sample CUDA timings on supported hardware. See [offline reports](2_entry_points.md#diagnostics-for-one-training-attempt).
 
+The recorder and profiler share one monotonic timestamp per scope boundary.
+The profiler batches up to 4,096 completed host scopes, preserving their
+completion order for timing statistics. Reading `Profiler.times`, recording a
+collective return or sampled CUDA timing, and closing the profiler all flush
+pending statistics. Critical rank events such as collective entry and failure
+are published immediately, even if the operation never returns.
+
+Flat tensor dictionaries and resolved key-only contracts use direct checks.
+For simple unary and binary operations with known sources, tracing reuses
+producer information and caches operator metadata. Structured arguments,
+views, mutations and ambiguous inputs use the general tracing logic. These
+optimizations leave sampling and contract settings unchanged.
+
 All the settings above are optional. During adaptive profiling, the first
 visit to a trainer or metric preparation region can also be traced. A region
 is the code between component boundaries within a phase and stage. The

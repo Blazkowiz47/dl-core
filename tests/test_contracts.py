@@ -88,6 +88,18 @@ def test_errors_name_consumer_and_context() -> None:
     assert "expected" in message and "observed 3" in message
 
 
+def test_resolved_keys_preserve_bindings_and_validate_later_fields() -> None:
+    fields = resolve_contract(["x", "y"])
+    bindings = {"B": 2}
+    data = {"x": None, "y": torch.zeros(3), "extra": 1}
+    assert validate_contract(fields, data, bindings=bindings) is bindings
+    with pytest.raises(ContractError, match=r"head.y.*required key.*phase=test, rank=2"):
+        validate_contract(fields, {"x": None}, phase="test", rank=2, path="head")
+    typed = resolve_contract({"x": None, "y": TensorSpec(shape=("B",))})
+    with pytest.raises(ContractError, match=r"contract.y.shape"):
+        validate_contract(typed, data, bindings=bindings)
+
+
 def test_renamed_input_never_skips_output_check() -> None:
     class Broken(BaseModel):
         def compute_forward(self, batch_data: dict) -> torch.Tensor:

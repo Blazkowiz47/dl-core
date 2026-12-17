@@ -475,7 +475,10 @@ producers when ranks execute the same calls. Adaptive profiling learns which
 trainer and metric preparation operations feed losses, backward, metric states
 and observed collectives. It keeps tracing those transformations and samples
 other regions. Open `execution_graph.html` for evidence, timings and metric
-windows. A new branch can still be missed. Set `diagnostics: {profile: false}` to keep recording without
+windows. The graph and rank history share scope timestamps. The profiler
+batches timing statistics while the recorder continues to publish critical
+events immediately. A new branch can still be missed.
+Set `diagnostics: {profile: false}` to keep recording without
 profiling or `diagnostics: false` to disable both. The `compact` and
 `delete` actions operate on a single attempt's diagnostics. See the
 [diagnostics settings](readme/technical/1_configuration.md#diagnostics-and-profiling).

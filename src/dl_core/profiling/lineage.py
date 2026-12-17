@@ -16,7 +16,14 @@ from .critical import CriticalPaths
 
 
 def _tensors(value: Any, path: str = "") -> Iterator[tuple[str, torch.Tensor]]:
-    if isinstance(value, torch.Tensor):
+    if type(value) is dict and not path:
+        # Most component boundaries are flat dictionaries of plain tensors.
+        for key, item in value.items():
+            if type(item) is torch.Tensor:
+                yield str(key) or "tensor", item
+            else:
+                yield from _tensors(item, str(key))
+    elif isinstance(value, torch.Tensor):
         yield path or "tensor", value
     elif isinstance(value, Mapping):
         for key, item in value.items():
@@ -34,13 +41,17 @@ def _version(tensor: torch.Tensor) -> int | None:
 
 
 @lru_cache(maxsize=1024)
-def _operation(func: Any) -> tuple[str, bool, bool]:
+def _operation(func: Any) -> tuple[str, bool, bool, bool]:
     """Cache immutable operator metadata without retaining operands."""
     schema = func._schema
-    return str(func), schema.is_mutable, any(v.alias_info is not None for v in schema.returns)
+    returns = schema.returns
+    alias = any(v.alias_info is not None for v in returns)
+    pure_tensor = (not schema.is_mutable and not alias and len(returns) == 1
+                   and returns[0].type.kind() == "TensorType")
+    return str(func), schema.is_mutable, alias, pure_tensor
 
 
-@dataclass
+@dataclass(slots=True)
 class _Source:
     ref: weakref.ReferenceType[torch.Tensor]
     origins: set[tuple[int, str]]
@@ -271,10 +282,34 @@ class Step(TorchDispatchMode):
     def __torch_dispatch__(
         self, func: Any, types: tuple, args: tuple = (), kwargs: dict | None = None,
     ) -> Any:
-        ctx = current_context()
+        if not self.active or current_context() is None:
+            return func(*args, **(kwargs or {}))
+        # Only reuse provenance for pure operations on known inputs. The
+        # generic path handles views, mutations, subclasses and structured I/O.
+        other = args[1] if len(args) == 2 else None
+        if (not kwargs and len(args) in (1, 2) and type(args[0]) is torch.Tensor
+                and type(other) in (torch.Tensor, int, float, bool, type(None))):
+            left = self._lookup(args[0])
+            right = self._lookup(other) if type(other) is torch.Tensor else left
+            known = ("direct", "derived", "alias")
+            if left and right and left.kind in known and right.kind in known:
+                operation, _, _, pure_tensor = _operation(func)
+                if pure_tensor:
+                    origins = left.origins
+                    regions = left.regions
+                    if right is not left:
+                        origins = origins | right.origins
+                        regions = regions | right.regions
+                    if self.region and self.region not in regions:
+                        regions = regions.union((self.region,))
+                    result = func(*args)
+                    self.sources[id(result)] = _Source(
+                        weakref.ref(result), origins, _version(result), "derived",
+                        operation, regions,
+                    )
+                    return result
+
         kwargs = kwargs or {}
-        if ctx is None or not self.active:
-            return func(*args, **kwargs)
         origins = set()
         kinds = set()
         regions = {self.region} if self.region else set()
@@ -301,7 +336,7 @@ class Step(TorchDispatchMode):
         if func is torch.ops.aten._local_scalar_dense.default:
             self.graph["scalar_conversions"] += 1
             return result
-        operation, mutable, alias = _operation(func)
+        operation, mutable, alias, _ = _operation(func)
         if mutable or "mutated" in kinds:
             kind = "mutated"
         elif "ambiguous" in kinds or "unknown" in kinds:

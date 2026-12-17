@@ -11,6 +11,7 @@ import torch
 
 from dl_core.core.base_criterion import BaseCriterion
 from dl_core.core.base_model import BaseModel
+from dl_core.diagnostics import read_events
 from dl_core.diagnostics.session import Session
 from dl_core.execution import ExecutionContext, execution_scope
 from dl_core.profiling import (
@@ -89,6 +90,31 @@ def test_adaptive_same_order_change_and_periodic_sampling(tmp_path: Path) -> Non
     assert steps[2]["edges"][0]["producer"] == steps[2]["nodes"][2]["invocation"]
 
 
+def test_simple_operations_preserve_sources_and_structured_fallback(tmp_path: Path) -> None:
+    with Profiler(tmp_path, mode="detailed") as profile:
+        ctx = ExecutionContext(sink=profile.record)
+        with execution_scope(ctx, component_type="trainer"), trace_step({}):
+            with execution_scope(component_type="model"):
+                x, y = torch.ones(4), torch.arange(4.0)
+                observe_outputs({"x": x, "nested": [y]})
+            scaled = x.square() * 2
+            combined = scaled + y
+            values, indices = combined.max(dim=0)
+            uncertain = scaled + torch.ones(4)
+            x.add_(1)
+            changed = x.clone()
+            with execution_scope(component_type="criterion"):
+                observe_inputs({"scaled": scaled, "pair": [values, indices],
+                                "uncertain": uncertain, "changed": changed})
+    step, = profile.steps
+    assert [(e["input"], e["output"], e["kind"]) for e in step["edges"]] == [
+        ("scaled", "x", "derived"),
+        ("pair[0]", "nested[0]", "derived"), ("pair[0]", "x", "derived"),
+        ("pair[1]", "nested[0]", "derived"), ("pair[1]", "x", "derived"),
+        ("uncertain", "x", "ambiguous"), ("changed", "x", "mutated"),
+    ]
+
+
 def test_alias_mutation_mixed_sources_and_missing_operations(tmp_path: Path) -> None:
     with Profiler(tmp_path, mode="detailed") as profile:
         ctx = ExecutionContext(sink=profile.record)
@@ -157,6 +183,41 @@ def test_failed_step_restores_dispatch_and_does_not_leak_inputs(tmp_path: Path) 
                 observe_inputs({"x": x})
     assert profile.steps[0]["failed"]
     assert profile.steps[1]["edges"][0]["kind"] == "unknown"
+
+
+def test_recorder_and_profiler_share_scope_clock_on_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ticks = iter([0, 10, 20, 40, 80, 100])
+    monkeypatch.setattr("dl_core.diagnostics.session.monotonic_ns", ticks.__next__)
+    with pytest.raises(RuntimeError, match="failed"):
+        with Session(ExecutionContext(), tmp_path):
+            with execution_scope(component_type="trainer"), trace_step({}):
+                with execution_scope(component_type="model", component_name="head"):
+                    raise RuntimeError("failed")
+    folder = tmp_path / "diagnostics/attempt_0/ranks/rank_0"
+    begin, error = [row for row in read_events(folder) if row.get("component_name") == "head"]
+    graph = json.loads((folder / "execution_graph.json").read_text())
+    node = graph["ranks"][0]["steps"][0]["nodes"][1]
+    assert begin["time_ns"] == node["start_ns"] == 20
+    assert error["critical"] and error["duration_ns"] == node["duration_ns"] == 20
+    times = json.loads((folder / "performance.json").read_text())["ranks"][0]["components"]
+    assert times["model:head"]["inclusive_ns"] == 20
+    assert times["session"]["exclusive_ns"] == 30
+
+
+def test_timing_batches_are_bounded_and_live_reads_include_pending_scopes(tmp_path: Path) -> None:
+    with Profiler(tmp_path) as profile:
+        ctx = ExecutionContext(component_type="model", component_name="encoder")
+        for i in range(4097):
+            profile.record("begin", ctx, None, i * 10)
+            profile.record("end", ctx, None, i * 10 + 7)
+        assert len(profile._pending_times) == 1
+        timing = profile.times["model:encoder"]
+        assert timing.count == 4097 and timing.inclusive_ns == 4097 * 7
+        assert len(timing.samples) == 1024
+        assert not profile._pending_times
+    assert profile.times["model:encoder"].count == 4097
 
 
 def test_nested_rank_timing_and_async_return(
