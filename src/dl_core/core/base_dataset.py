@@ -34,6 +34,23 @@ logger = logging.getLogger(__name__)
 image_extensions = ["*.jpg", "*.jpeg", "*.png", "*.bmp", "*.tiff", "*.tif", "*.gif"]
 
 
+class _LoaderGenerators(dict[str, torch.Generator]):
+    """Send split RNG states to spawned workers without shared storage descriptors."""
+
+    def __reduce__(self) -> tuple:
+        # Multiprocessing can reuse file descriptors for the transient state
+        # tensors created while reducing multiple torch.Generator objects.
+        states = {key: gen.get_state().numpy().tobytes() for key, gen in self.items()}
+        return self._restore, (states,)
+
+    @staticmethod
+    def _restore(states: dict[str, bytes]) -> "_LoaderGenerators":
+        return _LoaderGenerators({
+            key: torch.Generator().set_state(torch.frombuffer(bytearray(data), dtype=torch.uint8))
+            for key, data in states.items()
+        })
+
+
 class DatasetGenerator(Dataset):
     """
     PyTorch Dataset wrapper for BaseWrapper instances.
@@ -44,14 +61,20 @@ class DatasetGenerator(Dataset):
     Args:
         data: List of file dicts to iterate over
         transform: Transform function to apply to each file dict
+        initialize_worker: Optional hook for private worker RNGs
         **kwargs: Additional keyword arguments (currently unused)
 
     Returns dataset[i] as the result of transform(data[i]).
     """
 
-    def __init__(self, data: list[Any], transform: Callable, **kwargs) -> None:
+    def __init__(
+        self, data: list[Any], transform: Callable, *,
+        initialize_worker: Callable[[int, int], None] | None = None, **kwargs: Any,
+    ) -> None:
         self.data = data
         self.transform = transform
+        if initialize_worker is not None:
+            self.initialize_worker = initialize_worker
         self.kwargs = kwargs
 
     def __len__(self) -> int:
@@ -318,12 +341,12 @@ class BaseWrapper(ABC):
 
         # State variables
         self.current_epoch = 0
-        self._loader_generators = {
+        self._loader_generators = _LoaderGenerators({
             split: torch.Generator().manual_seed(self.seed + split_index)
             for split_index, split in enumerate(
                 ["train", "validation", "test"]
             )
-        }
+        })
 
         self.class_sample_pointers = {}
         for split in ["train", "validation", "test"]:
@@ -400,6 +423,12 @@ class BaseWrapper(ABC):
                 "validation": self.persistent_workers,
                 "test": self.persistent_workers,
             }
+
+    def initialize_worker(self, worker_id: int, seed: int) -> None:
+        """Seed private augmentation streams on the worker's copy of this wrapper."""
+        initialize = getattr(self.augmentation, "initialize_worker", None)
+        if callable(initialize):
+            initialize(worker_id, seed)
 
     def _setup_augmentations(self) -> None:
         """
@@ -863,7 +892,7 @@ class BaseWrapper(ABC):
         """Build the map-style dataset consumed by a split DataLoader."""
 
         transform_fn = partial(self.transform, split=split)
-        return DatasetGenerator(data, transform_fn)
+        return DatasetGenerator(data, transform_fn, initialize_worker=self.initialize_worker)
 
     def build_batch_sampler(
         self,
@@ -1760,7 +1789,7 @@ class FrameWrapper(BaseWrapper):
         )
 
         return DataLoader(
-            DatasetGenerator(data, transform_fn),
+            DatasetGenerator(data, transform_fn, initialize_worker=self.initialize_worker),
             batch_size=batch_size,
             num_workers=num_workers,
             shuffle=shuffle,

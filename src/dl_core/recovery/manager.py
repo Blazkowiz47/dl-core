@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
+import torch
+
 from dl_core.diagnostics.distributed import collective_site
 from dl_core.execution import current_context, execution_scope
 
@@ -86,6 +88,7 @@ class RecoveryManager:
         self._captured_metrics: dict[str, Any] = {}
         self._cycle_rng: dict[str, Any] | None = None
         self._resume_rng: dict[str, Any] | None = None
+        self._raw_cursor: int | None = None
         self._extra: dict[str, Any] | None = None
         self._closed = False
         self.restored = False
@@ -112,6 +115,14 @@ class RecoveryManager:
             if failure is not None:
                 raise RuntimeError(f"Recovery {operation} failed on rank {rank}: {failure}")
 
+    def preflight(self) -> None:
+        """Report strict eligibility before training without starting any workers."""
+        with self._coordinated("preflight"):
+            report = RecoveryState(self.trainer).capability()
+            self.store.record_capability(report)
+            if not report["strict"]:
+                logger.warning("Strict recovery unavailable on rank %s: %s", self.store.rank, report["reasons"])
+
     def restore(self, path: str | Path) -> None:
         """Check all ranks before mutating trainer state, then defer final RNG setup."""
         shared, local, manifest = self.store.load(path)
@@ -132,6 +143,7 @@ class RecoveryManager:
             self.fresh_cycle = self.trainer.state.epoch > local["progress"]["data_cycle"]
             self._cycle_rng = None if self.fresh_cycle else local["cycle_rng"]
             self._resume_rng = local["rng"]
+            self._raw_cursor = progress.get("raw_cursor")
             self._extra = local["extra"]
             self.restored = True
 
@@ -146,6 +158,15 @@ class RecoveryManager:
         """Finish restoring carry state and RNG after any data cursor replay."""
         if self._resume_rng is not None:
             with self._coordinated("resume_rng"):
+                loader = self.trainer.train_loader
+                if not self.fresh_cycle and loader.num_workers and self.trainer.state.cycle_cursor:
+                    # A different number of filtered batches shifts worker assignment.
+                    if self._raw_cursor is not None and self.trainer._raw_cursor != self._raw_cursor:
+                        raise ValueError("Training replay consumed a different number of raw batches")
+                    for key, source in (("loader", loader), ("sampler", loader.sampler)):
+                        saved = self._resume_rng["generators"].get(f"train/{key}")
+                        if saved is not None and not torch.equal(source.generator.get_state(), saved):
+                            raise ValueError(f"Training {key} generator diverged during worker replay")
                 if self._extra is not None:
                     self.trainer.load_recovery_state(self._extra)
                     self._extra = None

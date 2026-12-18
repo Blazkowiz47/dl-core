@@ -568,6 +568,14 @@ RNG streams, sampler, consumed cursor, split selection, dataset and worker
 state as required. Account for prefetch. Include sequence and adaptive carry
 state when needed by the next step.
 
+For ordered, nonpersistent map-style workers, save the cycle-start generator
+states and sampler epochs alongside the checkpoint RNG. Recreate workers
+with the same initialization and replay valid training batches on each rank.
+The original queue can be discarded because prefetch follows the same task
+order. Check raw batch counts and training generator positions before restoring
+checkpoint RNG. Keep worker eligibility and topology in each rank's payload.
+Publish the aggregate result with the existing writer receipts.
+
 ### Publication protocol
 
 1. Agree on checkpoint identity and required participants on the training
@@ -603,7 +611,8 @@ next consumption or update, with RNG restored after setup that consumes it.
 Report separately whether saved state matches exactly, continued computation
 is numerically equivalent and continued computation is bitwise identical.
 Weights-only loading begins a new training history. Topology-changing recovery,
-averaged pending gradients and deterministic replay remain future work.
+averaged pending gradients and replay of optimizer updates from an earlier
+clean checkpoint remain future work.
 
 ### Logical run layout
 

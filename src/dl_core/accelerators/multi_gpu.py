@@ -19,7 +19,7 @@ from dl_core.core.config_metadata import config_field
 from dl_core.core.registry import register_accelerator
 from dl_core.diagnostics.distributed import collective_site
 from dl_core.execution.context import current_context
-from dl_core.utils import seed_worker
+from dl_core.utils.common import WORKER_RANK_SEED_STRIDE, seed_worker
 
 
 def _check_forward_scope(model: nn.Module, inputs: tuple[Any, ...]) -> None:
@@ -212,7 +212,7 @@ class MultiGPUAccelerator(BaseAccelerator):
                 sampler = range(self.global_rank, len(loader.dataset), self.world_size)
             init_worker = loader.worker_init_fn
             if init_worker is None or init_worker is seed_worker:
-                init_worker = partial(seed_worker, base_seed=self.global_rank * 100_000)
+                init_worker = partial(seed_worker, base_seed=self.global_rank * WORKER_RANK_SEED_STRIDE)
             prepared[name] = DataLoader(
                 loader.dataset,
                 batch_size=loader.batch_size,
@@ -227,6 +227,7 @@ class MultiGPUAccelerator(BaseAccelerator):
                 generator=loader.generator,
                 timeout=loader.timeout,
                 multiprocessing_context=loader.multiprocessing_context,
+                **({"in_order": loader.in_order} if hasattr(loader, "in_order") else {}),
             )
         return prepared
 

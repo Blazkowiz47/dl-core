@@ -161,7 +161,7 @@ def test_pending_continuation_and_next_shuffled_batch(tmp_path: Path, asynchrono
     ("workers", "prefetched"), ("stream", "map-style"), ("capability", "best_effort"),
     ("alias", "topology"), ("dtype", "Incompatible tensor"), ("config", "config_fingerprint"),
     ("sampler", "topology"), ("unknown", "does not declare"), ("frozen", "topology"),
-    ("eval", "best_effort"), ("lookahead", "unconsumed lookahead"),
+    ("eval", "validation .*best_effort"), ("lookahead", "unconsumed lookahead"),
     ("order", "config_fingerprint"),
 ])
 def test_strict_rejection_precedes_mutation(tmp_path: Path, change: str, expected: str) -> None:

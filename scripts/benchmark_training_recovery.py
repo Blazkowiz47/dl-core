@@ -9,10 +9,12 @@ import json
 import os
 from pathlib import Path
 import platform
+import random
 import tempfile
 from time import monotonic
 from typing import Any
 
+import numpy as np
 import torch
 import torch.distributed as dist
 import torch.multiprocessing as mp
@@ -45,11 +47,13 @@ class Samples(BaseWrapper):
     file_extensions: list[str] = []
 
     def get_file_list(self, split: str) -> list[dict]:
-        return [{"path": i} for i in range(28 * 64)] if split == "train" else []
+        count = 28 * 32 * int(os.environ["WORLD_SIZE"])
+        return [{"path": i} for i in range(count)] if split == "train" else []
 
     def transform(self, file_dict: dict, split: str) -> dict:
         index = file_dict["path"]
-        return {"id": index, "data": torch.randn(1024), "label": index % 2}
+        jitter = random.random() + np.random.random()
+        return {"id": index, "data": torch.randn(1024) + jitter, "label": index % 2}
 
     def recovery_capability(self) -> str:
         return "replayable"
@@ -125,6 +129,11 @@ class Alternating(Trainer):
         super().load_continue_model()
         self.report["load_seconds"] = monotonic() - start
 
+    def _start_data_cycle(self, cycle: int, *, initial: bool = False) -> None:
+        if initial:
+            self.cycle_start = monotonic()
+        super()._start_data_cycle(cycle, initial=initial)
+
     def observe(self, batch: dict | None) -> None:
         """Compare rank-local live state before the next step, after cursor replay."""
         gradients = {
@@ -149,6 +158,8 @@ class Alternating(Trainer):
         }
 
     def preprocess_batch(self, batch_data: dict, split: str) -> dict:
+        if "first_batch_seconds" not in self.report:
+            self.report["first_batch_seconds"] = monotonic() - self.cycle_start
         if self.state.iteration in (15, 21, 24):
             self.observe(batch_data)
             if self.state.iteration == self.stop:
@@ -167,13 +178,13 @@ class Alternating(Trainer):
         return {**output, **loss}
 
 
-def run_rank(rank: int, root: Path, attempt: str, start: int, stop: int) -> None:
-    """Run one finite attempt in an isolated pair of spawned processes."""
-    os.environ.update(RANK=str(rank), WORLD_SIZE="2", LOCAL_RANK=str(rank))
+def run_rank(rank: int, root: Path, attempt: str, start: int, stop: int, args: argparse.Namespace) -> None:
+    """Run one finite attempt with fresh processes and data workers."""
+    os.environ.update(RANK=str(rank), WORLD_SIZE=str(args.ranks), LOCAL_RANK=str(rank))
     torch.set_num_threads(1)
     load_builtin_components()
     dist.init_process_group(
-        "gloo", init_method=(root / attempt).as_uri(), rank=rank, world_size=2,
+        "gloo", init_method=(root / attempt).as_uri(), rank=rank, world_size=args.ranks,
         timeout=timedelta(seconds=40),
     )
     output = root / ("control" if attempt == "reference" else "interrupted")
@@ -187,9 +198,13 @@ def run_rank(rank: int, root: Path, attempt: str, start: int, stop: int) -> None
     config = {
         "seed": 1729, "diagnostics": False,
         "runtime": {"name": "p11", "attempt_id": attempt, "output_dir": str(output)},
-        "accelerator": {"type": "multi_gpu", "backend": "gloo"},
+        "accelerator": {
+            "type": "multi_gpu", "backend": "gloo",
+            "find_unused_parameters": args.find_unused_parameters,
+        },
         "dataset": {
-            "name": "p11", "batch_size": 32, "num_workers": 0,
+            "name": "p11", "batch_size": 32, "num_workers": args.workers,
+            "prefetch_factor": args.prefetch_factor if args.workers else None,
             "classes": ["a", "b"], "auto_split": False,
         },
         "models": {name: {"type": "p11"} for name in ("fast", "slow")},
@@ -213,6 +228,9 @@ def run_rank(rank: int, root: Path, attempt: str, start: int, stop: int) -> None
         trainer.observe(None)
         score = trainer.snapshots["train"]["train/accuracy"]
         trainer.report["final_accuracy"] = score.value
+        if rank == 0:
+            params = [p.detach().flatten() for m in trainer.models.values() for p in m.parameters()]
+            torch.save(torch.cat(params), root / f"{attempt}-parameters.pt")
     (root / f"{attempt}-{rank}.json").write_text(json.dumps(trainer.report))
 
 
@@ -220,10 +238,19 @@ def main() -> None:
     """Run one P11 equivalence trial and retain only timings and state digests."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--workers", type=int, default=0)
+    parser.add_argument("--prefetch-factor", type=int, default=2)
+    parser.add_argument("--ranks", type=int, default=2)
+    parser.add_argument("--find-unused-parameters", action="store_true",
+                        help="Exercise the trainer's explicit gradient reduction route")
+    parser.add_argument("--start-method", choices=mp.get_all_start_methods(), default="spawn")
     args = parser.parse_args()
     os.environ.update(CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="1")
     evidence = {
-        "protocol": "P11", "backend": "CPU Gloo FP32", "ranks": 2, "threads_per_rank": 1,
+        "protocol": "P11", "backend": "CPU Gloo FP32", "ranks": args.ranks, "threads_per_rank": 1,
+        "workers": args.workers, "prefetch_factor": args.prefetch_factor if args.workers else None,
+        "start_method": args.start_method,
+        "find_unused_parameters": args.find_unused_parameters,
         "torch": str(torch.__version__), "python": platform.python_version(), "host": platform.platform(),
         "seed": 1729, "repeats": 1, "batch_per_rank": 32, "width": 1024,
         "policy": "Adaptive, unknown custom update horizon, synchronous rank-local capture",
@@ -231,7 +258,7 @@ def main() -> None:
         "timing": "Recovery progress through publication. Load excludes process startup and cursor replay.",
         "omitted": [
             "Separate clean-only, averaged-gradient and replay policies (A, C, D)",
-            "CUDA, AMP scalers, warmed controls, streams, workers and topology changes",
+            "CUDA, AMP scalers, warmed controls, streams and topology changes",
             "Hard kills, corruption and external storage",
         ],
         "attempts": {},
@@ -243,7 +270,10 @@ def main() -> None:
         for attempt, start, stop in (
             ("reference", 0, 36), ("first", 0, 15), ("second", 15, 21), ("third", 21, 36)
         ):
-            workers = mp.spawn(run_rank, args=(root, attempt, start, stop), nprocs=2, join=False)
+            workers = mp.start_processes(
+                run_rank, args=(root, attempt, start, stop, args), nprocs=args.ranks,
+                join=False, start_method=args.start_method,
+            )
             try:
                 while not workers.join(timeout=max(0, deadline - monotonic())):
                     if monotonic() >= deadline:
@@ -254,8 +284,9 @@ def main() -> None:
                         process.kill()
                         process.join(timeout=5)
             runs[attempt] = [
-                json.loads((root / f"{attempt}-{rank}.json").read_text()) for rank in range(2)
+                json.loads((root / f"{attempt}-{rank}.json").read_text()) for rank in range(args.ranks)
             ]
+        failures = []
         for rank, reference in enumerate(runs["reference"]):
             assert reference["checks"]["36"]["updates"] == {"fast": 9, "slow": 6}
             assert reference["checks"]["24"]["missing_gradients"] == 4
@@ -265,13 +296,22 @@ def main() -> None:
                     expected = reference["checks"][str(step)]
                     actual = row["checks"][str(step)]
                     mismatches = [key for key in expected if expected[key] != actual[key]]
-                    assert not mismatches, (rank, attempt, step, mismatches)
+                    if mismatches:
+                        failures.append({"rank": rank, "attempt": attempt, "step": step, "keys": mismatches})
                 if attempt != "third":
                     save, = row["saves"]
                     assert save["committed_iteration"] == save["captured_iteration"] == steps[-1]
-            assert reference["final_accuracy"] == runs["third"][rank]["final_accuracy"]
-        evidence["exact_match"] = True
+            if reference["final_accuracy"] != runs["third"][rank]["final_accuracy"]:
+                failures.append({"rank": rank, "attempt": "third", "step": 36, "keys": ["accuracy"]})
+        expected, actual = [
+            torch.load(root / f"{name}-parameters.pt", weights_only=True)
+            for name in ("reference", "third")
+        ]
+        evidence["max_abs_parameter_error"] = (expected - actual).abs().max().item()
+        evidence["mismatches"] = failures
+        evidence["exact_match"] = not failures
         args.output.write_text(json.dumps(evidence, indent=2) + "\n")
+        assert not failures, failures[:3]
 
 
 if __name__ == "__main__":

@@ -5,6 +5,8 @@ from __future__ import annotations
 import random
 from copy import deepcopy
 from dataclasses import asdict
+from functools import partial
+from multiprocessing import get_start_method
 from types import MappingProxyType
 from typing import Any
 
@@ -22,7 +24,7 @@ from torch.utils.data import (
 
 from dl_core.execution import TrainingState
 from dl_core.execution.monitoring import MetricResult
-from dl_core.utils.common import AverageMeter
+from dl_core.utils.common import WORKER_RANK_SEED_STRIDE, AverageMeter, seed_worker
 
 
 def _type_name(component: Any) -> str:
@@ -67,6 +69,36 @@ def restore_rng(trainer: Any, state: dict[str, Any]) -> None:
     torch.set_rng_state(state["torch"])
     if state["cuda"]:
         torch.cuda.set_rng_state_all(state["cuda"])
+
+
+def _worker_topology(loader: DataLoader, rank: int) -> dict[str, Any]:
+    """Describe worker behavior using stable values, never process-local object IDs."""
+    init = loader.worker_init_fn
+    offset = None
+    if (
+        isinstance(init, partial) and init.func is seed_worker and not init.args
+        and init.keywords == {"base_seed": rank * WORKER_RANK_SEED_STRIDE}
+    ):
+        offset = init.keywords["base_seed"]
+        init = init.func
+    context = loader.multiprocessing_context
+    result = {
+        "num_workers": loader.num_workers,
+        "persistent_workers": loader.persistent_workers,
+        "prefetch_factor": loader.prefetch_factor,
+        "in_order": getattr(loader, "in_order", True),
+        "start_method": context.get_start_method() if context else get_start_method(),
+        "worker_init": "seed_worker.v1" if init is seed_worker else "unsupported",
+        "seed_offset": offset,
+    }
+    for name, fn in (
+        ("initialize_worker", getattr(loader.dataset, "initialize_worker", None)),
+        ("collate_fn", loader.collate_fn),
+    ):
+        result[name] = (
+            f"{fn.__module__}.{fn.__qualname__}" if hasattr(fn, "__qualname__") else _type_name(fn)
+        )
+    return result
 
 
 class RecoveryState:
@@ -126,21 +158,44 @@ class RecoveryState:
         wrapper = trainer.dataset_wrapper
         if not hasattr(wrapper, "recovery_capability"):
             self.reasons.append("dataset wrapper does not declare recovery_capability")
-        participants = [
-            trainer, trainer.accelerator, wrapper,
+        participants = [("", item) for item in (
+            trainer, trainer.accelerator, wrapper, getattr(wrapper, "augmentation", None),
             *self.modules.values(), *callbacks.values(),
-        ]
+        )]
         loaders = {}
+        streams = _generators(trainer)
+        self.replay: dict[str, Any] = {}
         for split, loader in {**trainer.data_loader, "train": trainer.train_loader}.items():
             if loader is None and split != "train":
                 continue
+            self.replay[split] = {"num_workers": getattr(loader, "num_workers", 0)}
             if not isinstance(loader, DataLoader) or isinstance(loader.dataset, IterableDataset):
                 self.reasons.append(f"{split} requires a rewindable map-style DataLoader")
                 continue
             sampler, batch = loader.sampler, loader.batch_sampler
-            participants.extend((loader, loader.dataset, sampler, batch, loader.collate_fn))
+            participants.extend(
+                (f"{split} ", component)
+                for component in (loader, loader.dataset, sampler, batch, loader.collate_fn)
+            )
             if loader.num_workers:
-                self.reasons.append(f"{split} worker randomness and prefetched samples require num_workers=0")
+                workers = _worker_topology(loader, trainer.execution.global_rank)
+                self.replay[split] = workers
+                if trainer.data_loader.get(split) is not loader:
+                    self.reasons.append(f"{split} loader is missing from the prepared loader registry")
+                if workers["persistent_workers"]:
+                    self.reasons.append(f"{split} requires persistent_workers=False")
+                if not workers["in_order"]:
+                    self.reasons.append(f"{split} requires in_order=True")
+                if workers["worker_init"] == "unsupported":
+                    self.reasons.append(f"{split} prefetched batches require seed_worker")
+                required = ["loader"] + (["sampler"] if isinstance(sampler, RandomSampler) else [])
+                for key in required:
+                    generator = streams.get(f"{split}/{key}")
+                    if generator is None or generator is torch.default_generator or any(
+                        other is generator and not name.startswith(f"{split}/")
+                        for name, other in streams.items()
+                    ):
+                        self.reasons.append(f"{split} requires a dedicated {key} generator")
             if type(sampler) not in (SequentialSampler, RandomSampler, DistributedSampler, range):
                 self.reasons.append(f"unsupported {split} sampler for strict cursor replay")
                 continue
@@ -171,13 +226,15 @@ class RecoveryState:
                 "batch_size": getattr(batch, "batch_size", None),
                 "drop_last": getattr(batch, "drop_last", None),
             }
+            if loader.num_workers:
+                loaders[split]["workers"] = workers
         for group in self.components.values():
-            participants.extend(group.values())
-        for component in participants:
+            participants.extend(("", item) for item in group.values())
+        for prefix, component in participants:
             if hasattr(component, "recovery_capability"):
                 capability = component.recovery_capability()
                 if capability not in ("exact", "replayable"):
-                    self.reasons.append(f"{_type_name(component)}: {capability}")
+                    self.reasons.append(f"{prefix}{_type_name(component)}: {capability}")
         if getattr(trainer, "_next_batch", None) is not None:
             self.reasons.append("an unconsumed lookahead batch cannot be replayed")
 
@@ -195,7 +252,7 @@ class RecoveryState:
             "loaders": loaders,
             "generators": {
                 name: generators.setdefault(id(gen), name)
-                for name, gen in sorted(_generators(trainer).items())
+                for name, gen in sorted(streams.items())
             },
             "modules": {key: _type_name(module) for key, module in self.modules.items()},
             "ddp": sorted(self.ddp),
@@ -216,6 +273,10 @@ class RecoveryState:
             },
         }
 
+    def capability(self) -> dict[str, Any]:
+        """Report replay eligibility for the prepared loaders on this rank."""
+        return {"strict": not self.reasons, "reasons": list(self.reasons), "loaders": self.replay}
+
     def capture(self, cycle_rng: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]]:
         """Collect live references for immediate protected staging on this thread."""
         trainer = self.trainer
@@ -234,6 +295,7 @@ class RecoveryState:
         local = {
             "topology": self.topology,
             "unsupported": self.reasons,
+            "capability": self.capability(),
             "modules": {
                 key: module.state_dict() for key, module in self.modules.items()
                 if key not in self.replicated
@@ -257,6 +319,7 @@ class RecoveryState:
                 "global_step": trainer.global_step,
                 "data_cycle": trainer.data_cycle,
                 "iteration_in_cycle": state["cycle_cursor"],
+                "raw_cursor": getattr(trainer, "_raw_cursor", None),
                 "data_cycle_world_size": trainer.execution.world_size,
                 "dataset_cycle_state": trainer.dataset_wrapper.get_data_cycle_state(),
                 "best_metric": trainer.best_metric,
@@ -285,8 +348,24 @@ class RecoveryState:
         reasons = self.reasons + local["unsupported"]
         if reasons:
             raise ValueError(f"Strict recovery unavailable: {', '.join(dict.fromkeys(reasons))}")
+        for split, loader in self.topology["loaders"].items():
+            saved = local["topology"]["loaders"].get(split, {}).get("workers", {})
+            live = loader.get("workers", {})
+            if saved != live:
+                changed = sorted(k for k in saved.keys() | live.keys() if saved.get(k) != live.get(k))
+                raise ValueError(f"Recovery {split} worker topology differs: {', '.join(changed)}")
         if shared["version"] != self.VERSION or local["topology"] != self.topology:
             raise ValueError("Recovery topology or component identity differs from checkpoint")
+        for key in ("rng", "cycle_rng"):
+            if local[key] is None and key == "cycle_rng":
+                continue
+            streams = local[key]["generators"]
+            if streams.keys() != self.topology["generators"].keys():
+                raise ValueError(f"Incompatible loader generators in {key}")
+            for name, alias in self.topology["generators"].items():
+                if not torch.equal(streams[name], streams[alias]):
+                    raise ValueError(f"Inconsistent generator alias for {name} in {key}")
+                torch.Generator().set_state(streams[name])
         progress = local["progress"]
         state = TrainingState()
         state.load_state_dict(progress["training_state"])

@@ -536,6 +536,7 @@ look in `artifacts/runs/<name>/` or `artifacts/sweeps/<sweep>/<name>/`.
 | `final/run_info.json`, `final/metrics/{summary,history}.json` | Analysis and tracking |
 | `final/checkpoints/best.pth` | Selected weights from the first enabled checkpoint callback |
 | `final/checkpoints/latest.json` | Recovery pointer |
+| `final/checkpoints/recovery_capability_rank_<rank>.json` | Latest setup check per rank, with run and attempt identity, loader settings and reasons |
 | `final/checkpoints/recovery_<id>/` | Manifest, shared payload and rank payloads |
 | `diagnostics/attempt_<id>/` | Attempt-specific diagnostics when recorded |
 
@@ -543,6 +544,14 @@ Additional checkpoint callbacks use `best_<callback_id>.pth`.
 `post_training(checkpoint_path)` receives the result of `select_checkpoint()`.
 The default looks for `best.pth`, then a legacy `latest.pth`. Handle
 `None` when neither exists, or override selection for your own export.
+
+Ordinary trainer setup checks prepared loaders without creating an iterator.
+This is a runtime check. Static config validation cannot verify user transforms.
+Each capture checks again, including transient state such as pending lookahead.
+The manifest records `capability.strict` across ranks and `capability.ranks` in
+rank order. Inspect each report's `loaders` and `reasons` for details. A false
+result allows training and saving to continue, but prevents strict restore.
+Older manifests may omit these fields. Restore validates the actual rank payloads.
 
 For an explicit restart, set `trainer.<name>.continue_model` to the
 `latest.json` pointer or a published `manifest.json` from the same run.

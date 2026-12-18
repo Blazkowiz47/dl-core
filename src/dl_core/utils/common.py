@@ -10,6 +10,7 @@ image_extensions: list[str] = [".jpg", ".png", ".jpeg"]
 video_extensions: list[str] = [".mov", ".mp4"]
 
 log = logging.getLogger(__name__)
+WORKER_RANK_SEED_STRIDE = 100_000
 
 
 def get_run_name(model: str) -> str:
@@ -142,14 +143,19 @@ def seed_worker(worker_id: int, base_seed: int | None = None) -> None:
 
     PyTorch's worker seed already includes the DataLoader generator state and
     worker id. ``base_seed`` is retained as an optional offset for callers that
-    need rank-specific streams.
+    need rank-specific streams. The worker dataset may seed private streams
+    in an optional initialize_worker(worker_id, seed) hook.
     """
-    del worker_id
     torch_seed = (torch.initial_seed() + (base_seed or 0)) % 2**64
     worker_seed = torch_seed % 2**32
     random.seed(worker_seed)
     np.random.seed(worker_seed)
     torch.manual_seed(torch_seed)
+    info = torch.utils.data.get_worker_info()
+    if info is not None:
+        initialize = getattr(info.dataset, "initialize_worker", None)
+        if callable(initialize):
+            initialize(worker_id, torch_seed)
 
 
 def create_epoch_generator(epoch: int, base_seed: int | None = None) -> torch.Generator:

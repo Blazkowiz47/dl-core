@@ -427,14 +427,17 @@ recovery:
 ```
 
 Strict restore checks the configuration, component identities and topology.
-Each configured split needs replayable data, a supported sampler, a
-rewindable map-style loader and `num_workers: 0`. The scaffold leaves
-`recovery_capability()` undeclared.
-Return `"exact"` or `"replayable"` only after verifying that the wrapper
-reproduces the next samples and transformations on restore.
-A recorded cursor alone cannot reconstruct arbitrary streams, worker RNG
-or prefetched data. The [implementation status](readme/design/implementation-status.md)
-details remaining recovery and hardware tests.
+Each active split needs a sized, rewindable map-style loader and a supported
+sampler. Ordered, nonpersistent `BaseWrapper` workers can reproduce prefetched
+batches by replaying the cycle from its original seeds. Keep worker count,
+prefetch and data fixed on restart. Zero-worker loaders remain supported.
+
+The scaffold leaves `recovery_capability()` undeclared. Return `"exact"` or
+`"replayable"` only after testing sample order and transformations through
+a restart. Check `final/checkpoints/recovery_capability_rank_*.json` at setup
+and `capability.strict` in the committed manifest. See the
+[worker replay guide](readme/guide/4_migrating_training.md#worker-replay)
+and [measured restart costs](readme/design/benchmarks.md#worker-replay).
 
 ### EMA Checkpoints
 

@@ -277,11 +277,11 @@ Check strict recovery before relying on it.
   topology and dataset fixed. Changing world size or optimizer ownership
   invalidates the saved state.
 - Each active split needs a sized, rewindable map-style loader, a supported
-  sampler, standard batching and zero workers. The standard sequential,
+  sampler and standard batching. The standard sequential,
   random and distributed samplers are supported. For repeated shuffled
   passes in one cycle, give `RandomSampler` a dedicated generator.
-  Streaming, prefetched worker state and unconsumed lookahead batches
-  prevent strict replay.
+  Streaming and unconsumed lookahead batches prevent strict replay.
+  With workers, follow the [worker replay requirements](#worker-replay).
 - Declare `recovery_capability()` as `"exact"` or `"replayable"` on the
   wrapper only after checking sample order, transforms and random state.
   The generated skeleton intentionally leaves this unverified.
@@ -295,3 +295,60 @@ the next batches, counters, optimizer updates and metrics against an
 uninterrupted reference. To roll back, restore the previous project revision
 and lockfile, select the matching package revision and resume from the
 preserved legacy artifacts. Keep the new run directory separate.
+
+### Worker replay
+
+The ordinary `Trainer` recreates workers from the saved cycle-start seeds and
+replays consumed training batches without executing model updates. Ordered
+dispatch reconstructs prefetched samples. Restart time grows with the cursor.
+Checkpoint storage includes small seed and topology records. Queue contents
+and live worker processes stay out of the checkpoint.
+
+Use the standard `BaseWrapper` loader for every active split. For example,
+keep these values fixed throughout a run.
+
+```yaml
+dataset:
+  num_workers: 4
+  prefetch_factor: 2
+  persistent_workers: false
+```
+
+The wrapper supplies a separate generator per split and `seed_worker`.
+The worker seeds Python, NumPy and Torch, then calls the dataset's optional
+`initialize_worker(worker_id, seed)`. The standard dataset forwards this to
+the wrapper, which seeds the augmentation's Albumentations pipelines.
+If your wrapper has a private random stream, initialize it on each worker.
+
+```python
+def initialize_worker(self, worker_id: int, seed: int) -> None:
+    super().initialize_worker(worker_id, seed)
+    self.rng = np.random.default_rng(seed)
+```
+
+If you override `build_dataset`, implement this hook on the returned dataset.
+The hook runs only in worker processes. With zero workers, manage private
+streams in the parent or use the captured global RNGs. Keep transforms and
+collation free of unrecoverable side effects. Wall-clock randomness, changing
+files and hidden mutable state can defeat replay even when setup checks pass.
+
+Custom multi-worker loaders need ordered delivery, nonpersistent workers,
+the framework initializer and a dedicated loader generator. A random sampler
+can share its own loader's generator. Do not share generators between splits
+or with model RNG. Keep worker count, process start method, initialization,
+prefetch, batching and sampler settings unchanged for each split. The
+distributed accelerator offsets worker seeds by rank and uses unpadded
+evaluation shards.
+
+Compare a restart against a continuous run beyond the prefetch window and
+into the next cycle. After verification, declare the capability on the wrapper.
+
+```python
+def recovery_capability(self) -> str:
+    return "replayable"
+```
+
+Older zero-worker checkpoints retain their existing checks. Generations
+already marked unsupported remain ineligible. Start a fresh run to adopt
+worker replay. [Benchmark results](../design/benchmarks.md#worker-replay)
+distinguish input equality from floating-point differences after distributed updates.

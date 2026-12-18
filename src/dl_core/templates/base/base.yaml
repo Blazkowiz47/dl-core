@@ -32,6 +32,8 @@ dataset:
   height: 64
   width: 64
   batch_size: 64
+  # Strict multi-worker replay requires ordered, nonpersistent workers.
+  # Keep worker count and prefetch unchanged when resuming a run.
   num_workers: 0
   prefetch_factor: null
   augmentation:

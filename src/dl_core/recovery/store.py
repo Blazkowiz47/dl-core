@@ -175,6 +175,13 @@ class RecoveryStore:
         dist.all_gather_object(values, value)
         return values
 
+    def record_capability(self, capability: dict[str, Any]) -> None:
+        """Keep the latest prepared loader report beside this run's checkpoints."""
+        self.directory.mkdir(parents=True, exist_ok=True)
+        _replace_json(self.directory / f"recovery_capability_rank_{self.rank}.json", {
+            **self.identity, "attempt_id": self.attempt_id, "rank": self.rank, **capability,
+        })
+
     def _parent(self) -> str | None:
         try:
             return _digest(self.directory / "latest.json")["sha256"]
@@ -243,7 +250,10 @@ class RecoveryStore:
             if payload["generation"] != asdict(generation) or payload["name"] != name:
                 raise ValueError(f"Stale recovery payload: {name}")
             files[name] = _digest(path)
-        return {"generation": asdict(generation), "rank": self.rank, "files": files}
+        return {
+            "generation": asdict(generation), "rank": self.rank, "files": files,
+            "capability": local.get("capability"),
+        }
 
     def commit(
         self,
@@ -282,7 +292,8 @@ class RecoveryStore:
                     if set(result["files"]) != expected:
                         raise ValueError(f"Incomplete recovery receipt from rank {rank}")
                     files.update(result["files"])
-                self._publish(generation, counter, files)
+                capabilities = [row[2].get("capability") for row in reports]
+                self._publish(generation, counter, files, capabilities)
             except Exception as exc:
                 failure = f"{type(exc).__name__}: {exc}"
         with collective_site("recovery/commit"):
@@ -291,7 +302,10 @@ class RecoveryStore:
             raise RuntimeError(f"Recovery publication failed: {failure}")
         return self.directory / f"recovery_{generation.id}" / "manifest.json"
 
-    def _publish(self, generation: Generation, counter: int, files: dict[str, Any]) -> None:
+    def _publish(
+        self, generation: Generation, counter: int, files: dict[str, Any],
+        capabilities: list[dict[str, Any] | None],
+    ) -> None:
         folder = self.directory / f"recovery_{generation.id}"
         for name, metadata in files.items():
             verify_file(folder / name, metadata)
@@ -326,6 +340,11 @@ class RecoveryStore:
             payload = dict(
                 **asdict(generation), committed_at=time.time(), committed_iteration=counter, files=files
             )
+            if all(capabilities):
+                payload["capability"] = {
+                    "strict": all(report["strict"] for report in capabilities if report),
+                    "ranks": capabilities,
+                }
             _replace_json(path, payload)
             ref = {"id": generation.id, "sha256": _digest(path)["sha256"]}
             if read_manifest(self.directory, ref) != payload:

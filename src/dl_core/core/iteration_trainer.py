@@ -146,14 +146,15 @@ class Trainer(BaseTrainer):
             local_error = error
         if dist.is_available() and dist.is_initialized():
             failed = torch.tensor(
-                int(local_error is not None),
+                dist.get_rank() + 1 if local_error is not None else 0,
                 dtype=torch.int32,
                 device=self.accelerator.get_device(),
             )
             with collective_site(f"train/{stage}"):
                 dist.all_reduce(failed, op=dist.ReduceOp.MAX)
-            if failed.item() and local_error is None:
-                raise RuntimeError(f"Data cycle {stage} failed on another rank")
+            failed_rank = int(failed.item()) - 1
+            if failed_rank >= 0 and local_error is None:
+                raise RuntimeError(f"Data cycle {stage} failed on another rank (rank {failed_rank})")
         if local_error is not None:
             raise local_error
 
@@ -655,6 +656,7 @@ class Trainer(BaseTrainer):
             from dl_core.recovery import RecoveryManager
 
             self.recovery = RecoveryManager(self)
+            self.recovery.preflight()
         if self.print_freq <= 0:
             raise ValueError("print_freq must be positive")
         state = self.state

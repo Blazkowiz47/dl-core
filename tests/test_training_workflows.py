@@ -142,7 +142,7 @@ class _Alternating(Trainer):
 
 @pytest.fixture
 def workflow(tmp_path: Path) -> Iterator[dict[str, Any]]:
-    """Install only this project's components, with no subprocesses or trackers."""
+    """Install only this project's components, with no external trackers."""
     load_builtin_components()
     components = (
         (DATASET_REGISTRY, "workflow_samples", _Samples),
@@ -294,13 +294,20 @@ def test_alternating_updates_flush_absent_generator(workflow: dict) -> None:
 
 
 @pytest.mark.parametrize("stop_at", [1, 3], ids=["inside-cycle", "end-of-cycle"])
+@pytest.mark.parametrize(("workers", "accelerator"), [
+    (0, "cpu"), (2, "cpu"),
+    pytest.param(2, "single_gpu", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="CUDA required",
+    )),
+])
 def test_resume_replays_cursor_and_pending_gradient(
-    workflow: dict, stop_at: int, tmp_path: Path
+    workflow: dict, stop_at: int, tmp_path: Path, workers: int, accelerator: str
 ) -> None:
     """Compare a strict restart mid-window with uninterrupted shuffled batches."""
     settings = workflow["trainer"]["two_losses"]
     settings.update(iterations=5, checkpoint_frequency=1, log_frequency=3)
-    workflow["dataset"].update(shuffle=True, jitter=True)
+    workflow["dataset"].update(shuffle=True, jitter=True, num_workers=workers)
+    workflow["accelerator"]["type"] = accelerator
     workflow["optimizers"]["fit"]["momentum"] = 0.9
     workflow["recovery"] = {"max_delay_iterations": 0, "asynchronous": False}
     reference_config = deepcopy(workflow)

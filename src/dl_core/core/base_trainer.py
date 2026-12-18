@@ -711,6 +711,7 @@ class BaseTrainer(ComponentDefaults, Optimization):
             from dl_core.recovery import RecoveryManager
 
             self.recovery = RecoveryManager(self)
+            self.recovery.preflight()
         self.logger.info("Training setup completed")
 
     def _setup_components(self) -> None:

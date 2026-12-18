@@ -31,6 +31,13 @@ class BaseTransform(ABC):
         else:
             self.validation_transforms = validation_transforms
 
+    def initialize_worker(self, worker_id: int, seed: int) -> None:
+        """Reset private random streams, including those of nested transforms."""
+        pipelines = (self.train_transforms, self.validation_transforms, self.test_transforms)
+        for pipeline in {id(item): item for item in pipelines}.values():
+            if hasattr(pipeline, "set_random_seed"):
+                pipeline.set_random_seed(seed)
+
     @abstractmethod
     def create_train_transforms(self) -> A.Compose:
         """Create training transforms.

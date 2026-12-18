@@ -1,0 +1,791 @@
+{
+  "backend": "CPU Gloo FP32",
+  "python": "3.11.13",
+  "torch_compatibility_pin": "2.14.0+cpu",
+  "host": "Linux-6.8.0-147-generic-x86_64-with-glibc2.39",
+  "protocol": "P11 with fresh attempts, two interruptions at steps 15 and 21. Each pair of measurements is ordered by interruption step. Maxima across ranks. Final absolute parameter difference on rank 0. One run per configuration.",
+  "seed": 1729,
+  "batch_per_rank": 32,
+  "width": 1024,
+  "threads_per_rank": 1,
+  "trials": [
+    {
+      "ranks": 1,
+      "workers": 2,
+      "prefetch_factor": 2,
+      "start_method": "fork",
+      "exact_match": true,
+      "reduction": "native",
+      "mismatches": [],
+      "max_abs_parameter_error": 0.0,
+      "payload_bytes": [
+        42038447,
+        42039279
+      ],
+      "max_save_ms": [
+        363.83,
+        3387.65
+      ],
+      "max_load_ms": [
+        88.06,
+        84.38
+      ],
+      "max_first_batch_ms": [
+        97.66,
+        103.14
+      ]
+    },
+    {
+      "ranks": 2,
+      "workers": 0,
+      "prefetch_factor": null,
+      "start_method": "fork",
+      "exact_match": true,
+      "reduction": "native",
+      "mismatches": [],
+      "max_abs_parameter_error": 0.0,
+      "payload_bytes": [
+        75675713,
+        75677121
+      ],
+      "max_save_ms": [
+        552.29,
+        603.57
+      ],
+      "max_load_ms": [
+        105.08,
+        97.22
+      ],
+      "max_first_batch_ms": [
+        13.48,
+        14.93
+      ]
+    },
+    {
+      "ranks": 2,
+      "workers": 1,
+      "prefetch_factor": 2,
+      "start_method": "fork",
+      "exact_match": true,
+      "reduction": "native",
+      "mismatches": [],
+      "max_abs_parameter_error": 0.0,
+      "payload_bytes": [
+        75676353,
+        75677889
+      ],
+      "max_save_ms": [
+        2806.95,
+        720.87
+      ],
+      "max_load_ms": [
+        103.28,
+        118.18
+      ],
+      "max_first_batch_ms": [
+        125.5,
+        164.21
+      ]
+    },
+    {
+      "ranks": 2,
+      "workers": 2,
+      "prefetch_factor": 2,
+      "start_method": "fork",
+      "exact_match": true,
+      "reduction": "native",
+      "mismatches": [],
+      "max_abs_parameter_error": 0.0,
+      "payload_bytes": [
+        75676353,
+        75677889
+      ],
+      "max_save_ms": [
+        554.37,
+        629.61
+      ],
+      "max_load_ms": [
+        107.09,
+        120.96
+      ],
+      "max_first_batch_ms": [
+        110.14,
+        143.11
+      ]
+    },
+    {
+      "ranks": 2,
+      "workers": 4,
+      "prefetch_factor": 2,
+      "start_method": "fork",
+      "exact_match": true,
+      "reduction": "native",
+      "mismatches": [],
+      "max_abs_parameter_error": 0.0,
+      "payload_bytes": [
+        75676353,
+        75677889
+      ],
+      "max_save_ms": [
+        530.45,
+        562.57
+      ],
+      "max_load_ms": [
+        91.36,
+        122.98
+      ],
+      "max_first_batch_ms": [
+        122.98,
+        130.97
+      ]
+    },
+    {
+      "ranks": 2,
+      "workers": 8,
+      "prefetch_factor": 2,
+      "start_method": "fork",
+      "exact_match": true,
+      "reduction": "native",
+      "mismatches": [],
+      "max_abs_parameter_error": 0.0,
+      "payload_bytes": [
+        75676353,
+        75677889
+      ],
+      "max_save_ms": [
+        488.64,
+        571.38
+      ],
+      "max_load_ms": [
+        91.04,
+        91.48
+      ],
+      "max_first_batch_ms": [
+        174.61,
+        175.78
+      ]
+    },
+    {
+      "ranks": 4,
+      "workers": 0,
+      "prefetch_factor": null,
+      "start_method": "fork",
+      "exact_match": false,
+      "reduction": "native",
+      "mismatches": [
+        "adamw",
+        "parameters"
+      ],
+      "max_abs_parameter_error": 1.862645149230957e-09,
+      "payload_bytes": [
+        142950757,
+        142953573
+      ],
+      "max_save_ms": [
+        782.25,
+        3503.69
+      ],
+      "max_load_ms": [
+        148.82,
+        130.32
+      ],
+      "max_first_batch_ms": [
+        37.01,
+        26.53
+      ]
+    },
+    {
+      "ranks": 4,
+      "workers": 2,
+      "prefetch_factor": 2,
+      "start_method": "fork",
+      "exact_match": true,
+      "reduction": "explicit",
+      "mismatches": [],
+      "max_abs_parameter_error": 0.0,
+      "payload_bytes": [
+        142952037,
+        142955109
+      ],
+      "max_save_ms": [
+        2531.33,
+        951.8
+      ],
+      "max_load_ms": [
+        100.4,
+        108.27
+      ],
+      "max_first_batch_ms": [
+        130.5,
+        142.98
+      ]
+    },
+    {
+      "ranks": 4,
+      "workers": 2,
+      "prefetch_factor": 2,
+      "start_method": "fork",
+      "exact_match": false,
+      "reduction": "native",
+      "mismatches": [
+        "adamw",
+        "parameters"
+      ],
+      "max_abs_parameter_error": 1.862645149230957e-09,
+      "payload_bytes": [
+        142952037,
+        142955109
+      ],
+      "max_save_ms": [
+        2199.79,
+        1006.88
+      ],
+      "max_load_ms": [
+        134.0,
+        109.75
+      ],
+      "max_first_batch_ms": [
+        123.1,
+        153.55
+      ]
+    },
+    {
+      "ranks": 8,
+      "workers": 0,
+      "prefetch_factor": null,
+      "start_method": "fork",
+      "exact_match": false,
+      "reduction": "native",
+      "mismatches": [
+        "adamw",
+        "parameters"
+      ],
+      "max_abs_parameter_error": 1.862645149230957e-09,
+      "payload_bytes": [
+        277500845,
+        277506477
+      ],
+      "max_save_ms": [
+        3716.29,
+        1550.26
+      ],
+      "max_load_ms": [
+        147.4,
+        148.61
+      ],
+      "max_first_batch_ms": [
+        45.35,
+        52.15
+      ]
+    },
+    {
+      "ranks": 8,
+      "workers": 2,
+      "prefetch_factor": 2,
+      "start_method": "fork",
+      "exact_match": true,
+      "reduction": "explicit",
+      "mismatches": [],
+      "max_abs_parameter_error": 0.0,
+      "payload_bytes": [
+        277503405,
+        277509549
+      ],
+      "max_save_ms": [
+        1238.22,
+        3315.68
+      ],
+      "max_load_ms": [
+        180.25,
+        172.15
+      ],
+      "max_first_batch_ms": [
+        227.06,
+        231.05
+      ]
+    },
+    {
+      "ranks": 8,
+      "workers": 2,
+      "prefetch_factor": 2,
+      "start_method": "fork",
+      "exact_match": false,
+      "reduction": "native",
+      "mismatches": [
+        "adamw",
+        "parameters"
+      ],
+      "max_abs_parameter_error": 3.725290298461914e-09,
+      "payload_bytes": [
+        277503405,
+        277509549
+      ],
+      "max_save_ms": [
+        1518.5,
+        1776.77
+      ],
+      "max_load_ms": [
+        139.79,
+        148.42
+      ],
+      "max_first_batch_ms": [
+        198.89,
+        223.28
+      ]
+    },
+    {
+      "ranks": 1,
+      "workers": 1,
+      "prefetch_factor": 2,
+      "start_method": "spawn",
+      "exact_match": true,
+      "reduction": "native",
+      "mismatches": [],
+      "max_abs_parameter_error": 0.0,
+      "payload_bytes": [
+        42038447,
+        42039279
+      ],
+      "max_save_ms": [
+        1833.76,
+        528.4
+      ],
+      "max_load_ms": [
+        88.2,
+        84.69
+      ],
+      "max_first_batch_ms": [
+        2669.6,
+        2818.46
+      ]
+    }
+  ],
+  "loader": {
+    "start_method": "fork",
+    "batch_size": 16,
+    "batches": 128,
+    "time": "From iter(loader) through next batch after cursor, including hashes of skipped batches",
+    "trials": [
+      {
+        "workers": 0,
+        "prefetch": null,
+        "seed": 1729,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 0.395,
+          "1": 0.749,
+          "64": 21.122,
+          "127": 41.465
+        }
+      },
+      {
+        "workers": 1,
+        "prefetch": 2,
+        "seed": 1729,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 34.197,
+          "1": 36.254,
+          "64": 116.997,
+          "127": 225.387
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 1,
+        "seed": 1729,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 44.996,
+          "1": 51.837,
+          "64": 145.165,
+          "127": 234.291
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 2,
+        "seed": 1729,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 37.744,
+          "1": 50.12,
+          "64": 116.244,
+          "127": 176.229
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 4,
+        "seed": 1729,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 28.808,
+          "1": 46.988,
+          "64": 106.543,
+          "127": 151.07
+        }
+      },
+      {
+        "workers": 4,
+        "prefetch": 2,
+        "seed": 1729,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 42.059,
+          "1": 44.713,
+          "64": 95.185,
+          "127": 137.746
+        }
+      },
+      {
+        "workers": 8,
+        "prefetch": 2,
+        "seed": 1729,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 63.126,
+          "1": 63.91,
+          "64": 113.098,
+          "127": 151.807
+        }
+      },
+      {
+        "workers": 0,
+        "prefetch": null,
+        "seed": 1730,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 0.435,
+          "1": 0.786,
+          "64": 21.422,
+          "127": 42.056
+        }
+      },
+      {
+        "workers": 1,
+        "prefetch": 2,
+        "seed": 1730,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 27.098,
+          "1": 28.174,
+          "64": 101.56,
+          "127": 169.54
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 1,
+        "seed": 1730,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 47.165,
+          "1": 56.567,
+          "64": 151.408,
+          "127": 238.471
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 2,
+        "seed": 1730,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 45.064,
+          "1": 56.333,
+          "64": 143.646,
+          "127": 225.656
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 4,
+        "seed": 1730,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 46.129,
+          "1": 56.666,
+          "64": 142.468,
+          "127": 218.144
+        }
+      },
+      {
+        "workers": 4,
+        "prefetch": 2,
+        "seed": 1730,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 59.802,
+          "1": 63.352,
+          "64": 146.177,
+          "127": 208.516
+        }
+      },
+      {
+        "workers": 8,
+        "prefetch": 2,
+        "seed": 1730,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 87.48,
+          "1": 94.771,
+          "64": 162.097,
+          "127": 201.834
+        }
+      },
+      {
+        "workers": 0,
+        "prefetch": null,
+        "seed": 1731,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 0.401,
+          "1": 0.737,
+          "64": 21.595,
+          "127": 42.312
+        }
+      },
+      {
+        "workers": 1,
+        "prefetch": 2,
+        "seed": 1731,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 47.393,
+          "1": 49.434,
+          "64": 154.894,
+          "127": 228.734
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 1,
+        "seed": 1731,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 49.498,
+          "1": 55.696,
+          "64": 151.062,
+          "127": 239.624
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 2,
+        "seed": 1731,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 41.844,
+          "1": 50.863,
+          "64": 126.211,
+          "127": 184.243
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 4,
+        "seed": 1731,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 28.644,
+          "1": 39.039,
+          "64": 103.152,
+          "127": 173.471
+        }
+      },
+      {
+        "workers": 4,
+        "prefetch": 2,
+        "seed": 1731,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 59.755,
+          "1": 62.105,
+          "64": 141.414,
+          "127": 182.104
+        }
+      },
+      {
+        "workers": 8,
+        "prefetch": 2,
+        "seed": 1731,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 66.456,
+          "1": 69.177,
+          "64": 140.718,
+          "127": 198.659
+        }
+      },
+      {
+        "workers": 0,
+        "prefetch": null,
+        "seed": 1732,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 0.452,
+          "1": 0.817,
+          "64": 22.21,
+          "127": 43.438
+        }
+      },
+      {
+        "workers": 1,
+        "prefetch": 2,
+        "seed": 1732,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 23.492,
+          "1": 24.653,
+          "64": 92.71,
+          "127": 171.689
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 1,
+        "seed": 1732,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 46.558,
+          "1": 47.348,
+          "64": 140.544,
+          "127": 226.929
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 2,
+        "seed": 1732,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 49.787,
+          "1": 57.943,
+          "64": 147.99,
+          "127": 233.078
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 4,
+        "seed": 1732,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 32.373,
+          "1": 40.911,
+          "64": 105.215,
+          "127": 157.311
+        }
+      },
+      {
+        "workers": 4,
+        "prefetch": 2,
+        "seed": 1732,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 43.565,
+          "1": 47.853,
+          "64": 121.065,
+          "127": 158.889
+        }
+      },
+      {
+        "workers": 8,
+        "prefetch": 2,
+        "seed": 1732,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 78.903,
+          "1": 81.5,
+          "64": 155.315,
+          "127": 195.646
+        }
+      },
+      {
+        "workers": 0,
+        "prefetch": null,
+        "seed": 1733,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 0.402,
+          "1": 0.738,
+          "64": 21.476,
+          "127": 42.174
+        }
+      },
+      {
+        "workers": 1,
+        "prefetch": 2,
+        "seed": 1733,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 41.28,
+          "1": 43.626,
+          "64": 132.389,
+          "127": 194.617
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 1,
+        "seed": 1733,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 35.472,
+          "1": 35.919,
+          "64": 112.5,
+          "127": 177.363
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 2,
+        "seed": 1733,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 28.748,
+          "1": 46.091,
+          "64": 129.147,
+          "127": 210.941
+        }
+      },
+      {
+        "workers": 2,
+        "prefetch": 4,
+        "seed": 1733,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 33.662,
+          "1": 46.826,
+          "64": 108.397,
+          "127": 157.104
+        }
+      },
+      {
+        "workers": 4,
+        "prefetch": 2,
+        "seed": 1733,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 49.15,
+          "1": 49.708,
+          "64": 106.835,
+          "127": 168.744
+        }
+      },
+      {
+        "workers": 8,
+        "prefetch": 2,
+        "seed": 1733,
+        "matched": 128,
+        "time_to_batch_ms": {
+          "0": 61.974,
+          "1": 62.389,
+          "64": 116.857,
+          "127": 151.351
+        }
+      }
+    ]
+  }
+}

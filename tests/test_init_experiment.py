@@ -367,6 +367,9 @@ def test_scaffold_uses_project_named_dataset_and_trainer(tmp_path: Path) -> None
     assert "kind=new" in experiments_log
     assert "# named-demo Experiment Repository Guidelines" in agents_text
     assert "## Project flow" in agents_text
+    assert "## Strict recovery" in agents_text
+    assert "recovery_capability_rank_*.json" in agents_text
+    assert "super().initialize_worker(worker_id, seed)" in agents_text
     assert "## Configs and checks" in agents_text
     assert "## Implementation" in agents_text
     assert "## Safety and maintenance" in agents_text

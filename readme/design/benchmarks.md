@@ -309,3 +309,66 @@ flush errors preserved the previous file. These tests covered synthetic
 weights, optimizer moments, counters, pending gradients, schedulers, scalers,
 RNG and a metric accumulator. They did not verify distributed publication,
 worker-prefetch restoration, or object-store failure semantics.
+
+### Worker replay
+
+The [measurements](evidence/worker-replay.json) cover Linux CPU loaders and
+fresh Gloo processes on local storage. The loader trial compared the hashes
+of all 128 batches of 16 shuffled rows against a separately reconstructed
+iterator, with Python, NumPy, Torch and private random draws. All 4,480 batch
+comparisons matched across five seeds and seven loader configurations.
+
+Median time in milliseconds from iterator creation through the first batch
+after skipping the indicated number of batches includes hashing skipped
+batches. This small synthetic workload favors zero workers.
+
+| Workers | Prefetch | Skip 1 | Skip 64 | Skip 127 |
+|---:|---:|---:|---:|---:|
+| 0 | — | 0.7 | 21.5 | 42.2 |
+| 1 | 2 | 36.3 | 117.0 | 194.6 |
+| 2 | 1 | 51.8 | 145.2 | 234.3 |
+| 2 | 2 | 50.9 | 129.1 | 210.9 |
+| 2 | 4 | 46.8 | 106.5 | 157.3 |
+| 4 | 2 | 49.7 | 121.1 | 168.7 |
+| 8 | 2 | 69.2 | 140.7 | 195.6 |
+
+The full trainer trial interrupted at steps 15 and 21, resumed twice and
+finished at 36. Each row below is one trial with the slowest rank's time
+through the next batch after cycle setup began. Load time is separate.
+All ranks matched input history, next batch, pending gradients, RNG, counters,
+metrics and schedules. The final column measures rank 0 parameters after
+continued training. Explicit reduction uses the trainer's existing
+`find_unused_parameters: true` route.
+
+| Ranks | Workers per rank | Reduction | Step 15 ms | Step 21 ms | Max absolute error |
+|---:|---:|---|---:|---:|---:|
+| 2 | 0 | Native | 13 | 15 | 0 |
+| 2 | 1 | Native | 126 | 164 | 0 |
+| 2 | 2 | Native | 110 | 143 | 0 |
+| 2 | 4 | Native | 123 | 131 | 0 |
+| 2 | 8 | Native | 175 | 176 | 0 |
+| 4 | 0 | Native | 37 | 27 | 1.86e-9 |
+| 4 | 2 | Native | 123 | 154 | 1.86e-9 |
+| 4 | 2 | Explicit | 130 | 143 | 0 |
+| 8 | 0 | Native | 45 | 52 | 1.86e-9 |
+| 8 | 2 | Native | 199 | 223 | 3.73e-9 |
+| 8 | 2 | Explicit | 227 | 231 | 0 |
+
+At four and eight ranks the native DDP trial first differed at step 21
+in parameter and AdamW hashes, including the zero-worker controls. Explicit
+reduction matched bitwise. This comparison isolates the reduction path but
+does not establish a specific internal cause. Two workers added 640 bytes
+to the two-rank step-15 payload. One-rank trials also matched with both
+`fork` and `spawn`. The latter took about 2.7–2.8 seconds to the next batch.
+Timings vary with process startup, concurrent load and storage. These trials
+do not measure physical multi-GPU recovery or hard rank kills.
+
+Run the following commands from the package root on Linux. Vary `--ranks`,
+`--workers` and `--prefetch-factor` to reproduce the other rows. The trainer
+benchmark saves mismatches before failing its bitwise assertion.
+
+```bash
+uv run python scripts/benchmark_worker_replay.py --repeats 5 --output loader.json
+uv run python scripts/benchmark_training_recovery.py --start-method fork --ranks 2 --workers 2 --output native.json
+uv run python scripts/benchmark_training_recovery.py --start-method fork --ranks 4 --workers 2 --find-unused-parameters --output explicit.json
+```

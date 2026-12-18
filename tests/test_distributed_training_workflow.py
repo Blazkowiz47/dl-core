@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from collections.abc import Mapping
@@ -28,6 +29,11 @@ from test_training_workflows import _Projection, _Samples
 
 
 class _Shards(_Samples):
+    def transform(self, file_dict: dict, split: str) -> dict[str, Any]:
+        if split == "train" and os.getenv("DL_TEST_REPLAY_FAILURE") == "1":
+            raise RuntimeError("rank one transform failed during replay")
+        return super().transform(file_dict, split)
+
     def get_file_list(self, split: str) -> list[dict]:
         # The unpadded evaluation sampler gives rank one no validation batches.
         source = {"train": "train", "validation": "test", "test": "validation"}[split]
@@ -87,7 +93,10 @@ class _InterruptedTrainer(Trainer):
         return batch_data
 
 
-def _rank(rank: int, root: Path) -> None:
+def _rank(rank: int, root: Path, workers: int) -> None:
+    if workers:
+        # Use the CPU fork context for this many short evaluation iterators.
+        mp.set_start_method("fork", force=True)
     os.environ.update(RANK=str(rank), LOCAL_RANK=str(rank), WORLD_SIZE="2")
     torch.set_num_threads(1)
     load_builtin_components()
@@ -102,7 +111,7 @@ def _rank(rank: int, root: Path) -> None:
         "seed": 42,
         "diagnostics": {"profile": False},
         "accelerator": {"type": "multi_gpu", "backend": "gloo"},
-        "dataset": {"name": "shards", "classes": ["a", "b"], "batch_size": 1, "num_workers": 0},
+        "dataset": {"name": "shards", "classes": ["a", "b"], "batch_size": 1, "num_workers": workers},
         "models": {"classifier": {"type": "buffered_projection"}},
         "criterions": {"objective": {"type": "crossentropy"}},
         "optimizers": {"fit": {"type": "sgd", "lr": 0.1, "gradient_accumulation_steps": 2}},
@@ -112,7 +121,10 @@ def _rank(rank: int, root: Path) -> None:
         "recovery": {"max_delay_iterations": 0, "asynchronous": False},
     }
     runs = {}
-    for attempt in ("continuous", "interrupted", "resumed"):
+    attempts = ["continuous", "interrupted", "resumed"]
+    if workers:
+        attempts.insert(2, "failure")
+    for attempt in attempts:
         dist.init_process_group(
             "gloo", init_method=(root / attempt).as_uri(), rank=rank,
             world_size=2, timeout=timedelta(seconds=30),
@@ -123,7 +135,7 @@ def _rank(rank: int, root: Path) -> None:
                 "output_dir": str(root), "attempt_id": attempt,
             }
             config["recovery"]["asynchronous"] = attempt == "continuous"
-            if attempt == "resumed":
+            if attempt in ("failure", "resumed"):
                 checkpoint = Path(runs["interrupted"].checkpoint_dir) / "latest.json"
                 settings["continue_model"] = str(checkpoint)
             trainer = runs[attempt] = _InterruptedTrainer(config)
@@ -133,6 +145,19 @@ def _rank(rank: int, root: Path) -> None:
                     trainer.run()
                 assert trainer.state.accumulation_steps == {"fit": 1}
                 assert trainer.state.optimizer_steps == {"fit": 0}
+                manifest = json.loads(trainer.recovery.latest_manifest.read_text())
+                assert manifest["capability"]["strict"]
+                reports = manifest["capability"]["ranks"]
+                assert len(reports) == 2
+                if workers:
+                    assert [r["loaders"]["train"]["seed_offset"] for r in reports] == [0, 100_000]
+            elif attempt == "failure":
+                os.environ["DL_TEST_REPLAY_FAILURE"] = str(rank)
+                expected = "rank one transform failed" if rank else "resume failed on another rank .*rank 1"
+                with pytest.raises(RuntimeError, match=expected):
+                    trainer.run()
+                assert trainer._data_iterator is None
+                del os.environ["DL_TEST_REPLAY_FAILURE"]
             else:
                 trainer.run()
             assert not dist.is_initialized()
@@ -180,12 +205,15 @@ def _rank(rank: int, root: Path) -> None:
 
 
 @pytest.mark.skipif(not dist.is_gloo_available(), reason="requires CPU Gloo")
+@pytest.mark.parametrize("workers", [0, pytest.param(2, marks=pytest.mark.skipif(
+    "fork" not in mp.get_all_start_methods(), reason="requires CPU fork workers",
+))])
 def test_pending_ddp_restart_and_uneven_evaluation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int
 ) -> None:
     """A restarted pair of ranks must reproduce a continuous pair and scalar SGD."""
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
-    ranks = mp.spawn(_rank, args=(tmp_path,), nprocs=2, join=False)
+    ranks = mp.spawn(_rank, args=(tmp_path, workers), nprocs=2, join=False)
     deadline = monotonic() + 120
     try:
         while not ranks.join(timeout=max(0, deadline - monotonic())):

@@ -252,6 +252,19 @@ def _project_agents_md(project_name: str) -> str:
   latest stable PyTorch release before naming a version. Label older versions
   as compatibility pins and keep related packages compatible.
 
+## Strict recovery
+
+- Keep `recovery_capability()` undeclared until a restart reproduces sample IDs,
+  transformed tensors and updates across a data cycle. Only then return
+  `"replayable"` or `"exact"`. A successful save alone proves none of these.
+- For multiple workers, use the default ordered, nonpersistent `BaseWrapper`
+  loaders. Keep worker count, prefetch, data and sampler settings fixed per split.
+  Seed private RNGs in `initialize_worker(worker_id, seed)` after calling
+  `super().initialize_worker(worker_id, seed)`. A custom dataset owns its hook.
+- Check `final/checkpoints/recovery_capability_rank_*.json` and the manifest's
+  `capability` before resuming. If the pipeline needs unsupported behavior,
+  explain which guarantee fails and ask the user before changing the design.
+
 ## Routing examples
 
 The YAML instance name is the runtime key. `type` selects its registered
@@ -885,6 +898,8 @@ class {class_name}(BaseWrapper):
 
     # Only declare a recovery_capability() of "exact" or "replayable"
     # after verifying split order, augmentation RNG and data cursor restore.
+    # Seed private worker RNGs in initialize_worker(worker_id, seed) after
+    # super().initialize_worker(worker_id, seed) seeds the augmentation.
 
     @property
     def file_extensions(self) -> list[str]:
