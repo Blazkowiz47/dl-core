@@ -10,15 +10,16 @@ extras and companion extension packages.
 Trainers own reusable optimization and rollout loops. Experiment repositories
 own and register neural model architectures.
 
-## What's New in 0.1.17?
+## What's New in 0.1.18?
 
-- Ordinary trainers now support component contracts, staged configuration
-  resolution, reusable metric states and per-optimizer schedules.
-- Recovery checkpoints preserve training progress across accumulation steps.
-  Rank diagnostics and execution graphs trace tensor flow and collective calls.
-- New projects require `deep-learning-core>=0.1.17,<0.2`. For an existing
-  project, start with the [migration guide](readme/guide/4_migrating_training.md).
-  Reinforcement learning trainers retain their episode-based lifecycle.
+- Ordinary trainers can resume with ordered, nonpersistent data workers
+  when the dataset wrapper declares and satisfies the replay requirements.
+- Worker initialization seeds augmentation pipelines and supports private
+  random streams. Setup reports and checkpoint manifests explain which
+  loaders can resume and which settings prevent strict recovery.
+- New projects require `deep-learning-core>=0.1.18,<0.2`. See the
+  [worker replay guide](readme/guide/4_migrating_training.md#worker-replay)
+  before enabling recovery in an existing project.
 
 See the
 [implementation status](readme/design/implementation-status.md) for tested

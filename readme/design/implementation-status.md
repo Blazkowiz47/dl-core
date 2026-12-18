@@ -199,9 +199,10 @@ case. The Gloo benchmark starts local rank processes.
 
 ## Compatibility and rollback
 
-The matched versions are `dl-core` 0.1.17, `dl-azure` 0.0.31, `dl-mlflow`
-0.0.17 and `dl-wandb` 0.0.18. These are the minimum versions in the new
-scaffold and package dependency ranges. Verify installation from the target
+The companion regression runs used `dl-core` 0.1.17, `dl-azure` 0.0.31,
+`dl-mlflow` 0.0.17 and `dl-wandb` 0.0.18. New scaffolds require `dl-core`
+0.1.18 for worker replay and keep the same companion minimums.
+Verify installation from the target
 index before using them in a deployed project. Use one tracking backend per
 project. Offline storage and tracking doubles cover API behavior only.
 

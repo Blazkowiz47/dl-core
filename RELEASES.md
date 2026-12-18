@@ -3,6 +3,15 @@
 The main README shows only the latest release. This page preserves the
 release-by-release changes that were previously shown there.
 
+## 0.1.17
+
+- Ordinary trainers added component contracts, staged configuration
+  resolution, reusable metric states and per-optimizer schedules.
+- Recovery checkpoints preserve training progress across accumulation steps.
+  Rank diagnostics and execution graphs trace tensor flow and collective calls.
+- New projects require `deep-learning-core>=0.1.17,<0.2`. Reinforcement
+  learning trainers retain their episode-based lifecycle.
+
 ## 0.1.16
 
 - Parallel tar indexing coordinates local ranks through shared build slots

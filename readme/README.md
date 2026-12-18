@@ -1,6 +1,6 @@
 # dl-core documentation
 
-These guides describe the 0.1.17 source checkout. See the
+These guides describe the 0.1.18 source checkout. See the
 [package README](../README.md) for setup and the
 [release history](../RELEASES.md) for earlier versions.
 
