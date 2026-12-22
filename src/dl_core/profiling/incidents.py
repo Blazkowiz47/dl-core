@@ -25,11 +25,11 @@ def new_incidents() -> dict[str, Any]:
     }
 
 
-def _write(profile: Profiler, status: str, **fields: Any) -> None:
+def _write(profile: Profiler, status: str, *, kind: str = "anomaly", **fields: Any) -> None:
     # Critical definitions reach the file immediately and survive a process crash.
     if profile.recorder is not None:
         profile.recorder.record(
-            {"kind": "anomaly", "status": status, "rank": profile.rank, **fields}, critical=True,
+            {"kind": kind, "status": status, "rank": profile.rank, **fields}, critical=True,
         )
 
 
@@ -50,17 +50,21 @@ def handle_alert(profile: Profiler, alert: dict[str, Any]) -> None:
         state["suppressed"][reason] = state["suppressed"].get(reason, 0) + 1
         return
 
+    # Ranks can compare a whole evaluation, but never its local batch indices.
+    evaluation = None
+    if profile.evaluation is not None and profile.evaluation["row"]["phase"] == alert["phase"]:
+        evaluation = profile.evaluation["row"]["evaluation"]
     before = list(profile.summaries[alert["phase"]])[-_BEFORE:]
     if spike:
         state["spikes"] += 1
-        _write(profile, "spike", alert=alert, before=before)
+        _write(profile, "spike", evaluation=evaluation, alert=alert, before=before)
         return
     state["opened"] += 1
     state["active"] = {
         "id": state["opened"], "alert": alert, "armed": True, "attempts": 0,
         "steps": [], "after": [],
     }
-    _write(profile, "open", id=state["opened"], alert=alert, before=before)
+    _write(profile, "open", id=state["opened"], evaluation=evaluation, alert=alert, before=before)
 
 
 def observe_incident(profile: Profiler, summary: dict[str, Any]) -> None:
@@ -129,8 +133,18 @@ def close_incident(profile: Profiler, reason: str | None = None) -> None:
            id=active["id"], reason=reason, after=active["after"])
 
 
+def write_evaluation(profile: Profiler, status: str, reason: str | None = None) -> None:
+    """Record the open evaluation, which stays open only after its ``local`` totals."""
+    row = profile.evaluation["row"]
+    if status != "local":
+        profile.evaluation = None
+    _write(profile, status, kind="evaluation", reason=reason, **row)
+
+
 def end_incidents(profile: Profiler, reason: str) -> None:
     """Close evidence at the end of a session and retain suppression counts."""
     close_incident(profile, reason)
+    if profile.evaluation is not None:
+        write_evaluation(profile, "incomplete", reason)
     if profile.incidents["suppressed"]:
         _write(profile, "suppressed", counts=profile.incidents["suppressed"])

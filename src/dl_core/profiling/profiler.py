@@ -201,6 +201,7 @@ class Profiler:
         self.detail: dict[str, Any] | None = None
         self.markers: list[dict[str, Any]] = []
         self.open_batch: dict[str, Any] | None = None
+        self.evaluation: dict[str, Any] | None = None
         self._wait: _Frame | None = None
         self.rank = 0
         self.world_size = 1

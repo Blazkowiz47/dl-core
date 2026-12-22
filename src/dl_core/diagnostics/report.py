@@ -17,6 +17,7 @@ import sqlite3
 from tempfile import NamedTemporaryFile
 from typing import Any
 
+from .anomalies import collect, correlate, new_evidence
 from .recorder import iter_events
 from .session import attempt_lock
 
@@ -34,7 +35,15 @@ def compare_ranks(histories: dict[int, Iterable[dict]]) -> dict[str, Any]:
     with closing(sqlite3.connect("")) as index:
         index.execute(
             "CREATE TABLE calls (name TEXT, seq INTEGER, rank INTEGER, position INTEGER, "
-            "event TEXT, PRIMARY KEY(name, seq, rank)) WITHOUT ROWID"
+            "event TEXT, phase TEXT, step INTEGER, duration INTEGER, "
+            "PRIMARY KEY(name, seq, rank)) WITHOUT ROWID"
+        )
+        index.execute(
+            "CREATE TABLE evaluations (phase TEXT, step INTEGER, rank INTEGER, event TEXT, "
+            "PRIMARY KEY(phase, step, rank)) WITHOUT ROWID"
+        )
+        index.execute(
+            "CREATE TABLE windows (phase TEXT, step INTEGER, PRIMARY KEY(phase, step)) WITHOUT ROWID"
         )
         index.execute(
             "CREATE TABLE paths (phase TEXT, evaluation INTEGER, iteration INTEGER, "
@@ -170,7 +179,9 @@ def _summarize(histories: dict[int, Iterable[dict]], index: sqlite3.Connection) 
     ]
     slowest = None
     expected = set(histories)
+    evidence: dict[int, dict[str, Any]] = {}
     for rank, events in sorted(histories.items()):
+        local = evidence[rank] = new_evidence()
         summary = {
             "status": "missing", "last_entered": None,
             "last_returned": None, "last_completed": None, "first_failure": None,
@@ -200,6 +211,8 @@ def _summarize(histories: dict[int, Iterable[dict]], index: sqlite3.Connection) 
                      event["seq"], event["step"], json.dumps(event["route"]),
                      json.dumps(event["edges"])),
                 )
+            elif kind in {"anomaly", "evaluation"}:
+                collect(index, rank, local, event)
             elif kind == "collective_input":
                 summary["last_collective_input"] = event
             elif kind == "scope":
@@ -217,12 +230,22 @@ def _summarize(histories: dict[int, Iterable[dict]], index: sqlite3.Connection) 
                     # A retained return, completion or error identifies the same
                     # call even if the preceding entry has been overwritten.
                     if progress.get(peer) != sequence:
+                        # Locate training by iteration and evaluation by its finalization.
+                        # Calls inside uneven evaluation batches have no shared location.
+                        step = event.get("iteration") if event.get("phase") == "train" else None
+                        window = local["evaluation"] or ("train", step)
                         inserted = index.execute(
-                            "INSERT OR IGNORE INTO calls VALUES (?, ?, ?, ?, ?)",
-                            (group, sequence, rank, position, json.dumps(event, separators=(",", ":"))),
+                            "INSERT OR IGNORE INTO calls VALUES (?, ?, ?, ?, ?, ?, ?, NULL)",
+                            (group, sequence, rank, position,
+                             json.dumps(event, separators=(",", ":")), *window),
                         )
                         position += inserted.rowcount
                         progress[peer] = max(progress.get(peer, 0), sequence)
+                    if status == "return":
+                        index.execute(
+                            "UPDATE calls SET duration = ? WHERE name = ? AND seq = ? AND rank = ?",
+                            (event.get("duration_ns"), group, sequence, rank),
+                        )
                 elif status == "enter":
                     summary["unknown_groups"] += 1
                 if status == "enter":
@@ -302,6 +325,7 @@ def _summarize(histories: dict[int, Iterable[dict]], index: sqlite3.Connection) 
     return {
         "first_divergence": first, "ranks": ranks, "slowest_component": slowest,
         "tensor_flow": _compare_paths(index),
+        "anomalies": correlate(index, evidence, ranks),
         "coverage": coverage,
     }
 

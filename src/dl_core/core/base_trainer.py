@@ -33,7 +33,8 @@ from dl_core.diagnostics.distributed import collective_site
 from dl_core.execution import ExecutionContext, TrainingState, current_context, execution_scope
 from dl_core.execution.monitoring import MetricResult, MetricStatus
 from dl_core.profiling import (
-    begin_batch, end_batch, mark_batch, observe_batch, observe_inputs, trace_step,
+    begin_batch, begin_evaluation, end_batch, end_evaluation, end_local_evaluation,
+    mark_batch, mark_evaluation, observe_batch, observe_inputs, trace_step,
 )
 from dl_core.utils.config import resolve_config, snapshot_config, write_config_snapshot
 from dl_core.utils import (
@@ -2308,6 +2309,7 @@ class BaseTrainer(ComponentDefaults, Optimization):
         meters = MeterTracker()
         local_samples = 0
         show_progress = self.show_progress and self.accelerator.is_main_process()
+        begin_evaluation(split, self.state)
         with self._synchronize_eval_errors(split), torch.no_grad():
             for manager in self.metric_managers.values():
                 manager.reset_metrics(split)
@@ -2345,6 +2347,7 @@ class BaseTrainer(ComponentDefaults, Optimization):
                     summary = begin_batch(split, batch_idx, self.state)
                 # Discard the final exhaustion check, which has no batch.
                 end_batch(summary, self.state)
+            end_local_evaluation()
 
         values = self._collect_eval_meters(meters, local_samples, split)
         evaluation_id = self.state.evaluation_id + 1
@@ -2352,10 +2355,12 @@ class BaseTrainer(ComponentDefaults, Optimization):
         for name, manager in self.metric_managers.items():
             with execution_scope(component_type="metric_manager", component_name=name):
                 with self._synchronize_eval_errors(split):
+                    mark_evaluation()
                     if hasattr(manager, "finalize"):
                         metrics = manager.finalize(split, evaluation_id)
                     else:
                         metrics = manager.compute(split)
+                    mark_evaluation(name)
                     for key, value in metrics.items():
                         if key in results:
                             raise ValueError(f"Duplicate {split} metric key {key!r} from {name}")
@@ -2373,6 +2378,7 @@ class BaseTrainer(ComponentDefaults, Optimization):
             shared = [results, values]
             dist.broadcast_object_list(shared, src=0)
             results, values = shared
+        end_evaluation()
         self._eval_results = results
         for key, result in results.items():
             if result.status == MetricStatus.VALID:
