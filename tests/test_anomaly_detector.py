@@ -111,6 +111,29 @@ def test_longer_comparison_confirms_lasting_drift_in_noise(
     assert _kinds(alerts) == expected
     for alert in alerts:
         assert (alert["observed_ns"], alert["reference_ns"], alert["compared"]) == (130, 100, 96)
+        assert alert["first_iteration"] == 99
+
+
+def test_alerts_record_where_their_evidence_begins() -> None:
+    alerts = _alerts(120, lambda i: _batch(i, 300 if i and i % 17 == 0 else 100))
+    # Spikes stand alone. The window starts at the first judged batch, then holds 64.
+    assert [alert.get("first_iteration") for alert in alerts] == [None, None, 11, 56]
+
+    def accumulate(index: int) -> dict:
+        update = index % 8 == 7
+        wall = 100 if not update else 250 if index < 320 else 325
+        return _batch(index, wall, updates=int(update))
+
+    # Only every eighth iteration updates. The first one in the window is 263.
+    alert, = _alerts(400, accumulate)
+    assert (alert["kind"], alert["iteration"], alert["compared"]) == ("drift", 383, 16)
+    assert alert["first_iteration"] == 263
+
+    # The training iteration is constant across validation batches.
+    alert, = _alerts(100, lambda i: _batch(
+        i, 100 if i < 40 else 130, phase="validation", iteration=200,
+    ))
+    assert alert["first_iteration"] == alert["iteration"] == 200
 
 
 def test_severe_repeated_slowdowns_are_found_in_noise() -> None:

@@ -762,7 +762,8 @@ runs can raise a false alert or miss the slowdown, so they may appear under
 `misses`. Compare a short real run with and without the setting before relying
 on the numbers.
 
-See [reading the incident history](2_entry_points.md#reading-the-incident-history).
+See [reading the incident history](2_entry_points.md#reading-the-incident-history)
+and the [suggested next measurement](2_entry_points.md#suggested-next-measurement).
 
 ## Reproducibility
 

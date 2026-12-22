@@ -57,6 +57,7 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
             "times": deque(maxlen=32), "count": 0, "median": 0, "limit": 0,
             "reference": 0, "noise": 0, "deviations": deque(maxlen=2), "drifted": False,
             "blocks": deque(maxlen=3), "baseline": 0, "lasting": False,
+            "starts": deque(maxlen=12),  # First iteration of each block of eight.
         }
 
     wall = summary["wall_ns"]
@@ -67,12 +68,12 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
         # Integer totals stay exact while the window moves.
         window = phase["window"]
         if len(window) == _WINDOW:
-            old, excess = window.popleft()
+            old, excess, _ = window.popleft()
             phase["total"] -= old
             phase["lost"] -= excess
             phase["slow"] -= excess > 0
         excess = wall - reference if wall > limit else 0
-        window.append((wall, excess))
+        window.append((wall, excess, summary["iteration"]))
         phase["total"] += wall
         phase["lost"] += excess
         phase["slow"] += excess > 0
@@ -84,7 +85,10 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
     times = group["times"]
     times.append(wall)
     group["count"] += 1
-    if group["count"] % 8 == 0:
+    offset = group["count"] % 8
+    if offset == 1:
+        group["starts"].append(summary["iteration"])
+    elif offset == 0:
         middle = group["median"] = median_high(times)
         deviation = median_high([abs(value - middle) for value in times])
         group["limit"] = max(1.5 * middle, middle + 6 * deviation)
@@ -115,6 +119,7 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
                     if recent < floor:
                         observed, reference = median_high(group["blocks"]), group["baseline"]
                         compared = 96
+                    first = group["starts"][-(compared // 8)]
             elif recent < 1.1 * group["reference"] and not group["lasting"]:
                 group["drifted"] = False
         group["deviations"].append(deviation)
@@ -135,6 +140,9 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
         "slow": phase["slow"], "eligible": len(phase["window"]),
         "lost": phase["lost"] / phase["total"],
     }
+    # Similar batches can be many iterations apart, so a count cannot locate the evidence.
     if kind == "drift":
-        alert["compared"] = compared
+        alert.update(compared=compared, first_iteration=first)
+    elif kind == "repeated":
+        alert["first_iteration"] = phase["window"][0][2]
     return alert

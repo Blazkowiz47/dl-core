@@ -493,7 +493,8 @@ Each rank compares batch times with earlier, similar batches. After repeated
 slow batches or a lasting slowdown, it collects extra detail for a few batches
 and then stops. `report.html` shows up to 100 incidents with captured batches,
 follow-up timing and possible interference between ranks. `report.json`
-includes every recorded alert.
+includes every recorded alert. When the evidence is strong enough, both also
+[suggest what to measure next](readme/technical/2_entry_points.md#suggested-next-measurement).
 Detection never changes your configuration or adds collectives. See
 [performance anomalies](readme/technical/1_configuration.md#performance-anomalies)
 for the exact rules and limits.

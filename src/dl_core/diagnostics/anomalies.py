@@ -16,6 +16,8 @@ import sqlite3
 from statistics import median_high
 from typing import Any
 
+from dl_core.performance import suggest_measurement
+
 _EVALUATIONS = 100
 _CALLS = 8
 _SHOWN = 100
@@ -154,7 +156,7 @@ def correlate(
     uncertain = {int(rank) for rank, state in ranks.items()
                  if state["status"] == "missing" or state["gap_count"]}
     uncertain.update(item["rank"] for item in incidents if item["alert"] is None)
-    return {
+    result = {
         "incidents": reported, "evaluations": evaluations,
         "omitted_evaluations": total - len(evaluations),
         # An orderly exit always writes nonzero counts. Otherwise they are unknown.
@@ -169,6 +171,9 @@ def correlate(
             for rank in sorted(uncertain)
         )],
     }
+    for row in reported:
+        row["suggestion"] = suggest_measurement(row, result)
+    return result
 
 
 def _unfinished(rank: dict[str, Any]) -> str:
@@ -186,20 +191,24 @@ def _window(incident: dict[str, Any]) -> tuple[str, int] | None:
 
 
 def _may_overlap(peer: dict[str, Any], incident: dict[str, Any]) -> bool:
-    """Check whether a peer's armed batches may have affected an alert's evidence."""
+    """Check whether a peer's armed batches may have affected the alert or captured batches."""
     alert = incident["alert"]
     if (peer["id"] is None or peer["alert"] is None or peer["attempts"] == 0
             or peer["alert"]["phase"] != alert["phase"]):
         return False
     if alert["phase"] != "train":
         return _window(peer) == _window(incident)
-    # Drift records how many batches it compared, except in older records, which
-    # always used 16. Repeated alerts use the detector's window.
-    batches = {"spike": 1, "drift": alert.get("compared", 16)}.get(
-        alert["kind"], alert["eligible"])
+    # Similar batches need not be consecutive, so check whole ranges of iterations.
+    # Older records do not say where the evidence begins. Any earlier capture may overlap.
+    begin = alert["iteration"] if alert["kind"] == "spike" else alert.get("first_iteration", 0)
+    ranges = [(begin, alert["iteration"])]
+    if incident["steps"]:
+        captured = [step["iteration"] for step in incident["steps"]]
+        ranges.append((min(captured), max(captured)))
     start = peer["alert"]["iteration"] + 1
-    return start <= alert["iteration"] and (
-        peer["attempts"] is None or start + peer["attempts"] > alert["iteration"] - batches + 1
+    return any(
+        start <= last and (peer["attempts"] is None or start + peer["attempts"] > first)
+        for first, last in ranges
     )
 
 
@@ -420,6 +429,24 @@ def _render_incident(item: dict[str, Any], attempt: Path) -> list[str]:
              ", ".join(map(str, call["unrecorded"])) or "—")
             for call in item["collectives"]
         ]))
+
+    advice = item["suggestion"]
+    if advice["measurement"] is None:
+        lines = [f"No measurement suggested ({advice['reason']}). {advice['message']}"]
+    else:
+        source = advice["source"]
+        slow = " and ".join(f"iteration {row['iteration']}, batch {row['batch']}"
+                            for row in source["slow"])
+        normal = "the reference time" if source["normal"] is None else (
+            f"iteration {source['normal']['iteration']}, batch {source['normal']['batch']}")
+        lines = [
+            f"Suggested next measurement ({advice['measurement']}, "
+            f"{advice['confidence']} confidence): {advice['message']}",
+            f"Based on {slow}, compared with {normal}. This part can explain "
+            f"{source['share']:.0%} of the added time.",
+            *advice["limitations"],
+        ]
+    html.extend(f"<p>{escape(line)}</p>" for line in lines)
     records = ", ".join(map(str, item["records"])) or "unknown"
     html.append(f'<p>Full rows: <a href="timeline.json">timeline.json</a>, rank {item["rank"]}, '
                 f"seq {escape(records)}.")

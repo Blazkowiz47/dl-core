@@ -130,9 +130,20 @@ A `pending` CUDA marker has no recorded result, for example after the process
 was killed. If the report cannot find the batch for a late result, it counts
 the result under `unmatched_cuda`.
 
-`possible_interference` lists ranks that may have been collecting detail while
-an alert's evidence was recorded. Check for overlap before drawing conclusions
-about the cause. `null` means that the overlap is unknown.
+`possible_interference` lists investigations on other ranks that may have been
+collecting detail while an incident's evidence was recorded. Check it before
+drawing conclusions about the cause.
+
+- In training, it covers every iteration from the first to the last batch
+  behind the alert, and from the first to the last captured batch. Similar
+  batches can be far apart, so the batches between them count too. Ranks that
+  started collecting after this alert are included.
+- In validation and test, it covers the whole evaluation.
+- An investigation without a recorded end counts as still running.
+
+`null` means that the overlap is unknown. An empty list only means that no
+recorded investigation overlaps. Records can still be missing for ranks in
+`uncertain_ranks`, or for ranks whose entry under `suppressed` is `null`.
 
 Ranks are matched by training iteration, evaluation ID and collective order.
 Their clocks are never compared. Evaluation batches are not paired across
@@ -146,6 +157,75 @@ the last entered call of each rank and the first observed divergence on the
 same page. The page shows up to 100 incidents, investigations first, while
 `report.json` contains all recorded ones. Both cover the latest 100
 evaluations and any earlier ones with alerts.
+
+#### Suggested next measurement
+
+Each incident has a `suggestion`. It names one measurement to run next, or says
+why the evidence is too weak for one. It is a starting point for your own check
+and does not prove a cause. Nothing is run or changed for you.
+
+For a `repeated` alert, the captured slow batch is compared with the normal
+batch before it. A suggestion needs one part to explain at least half of the
+added time.
+
+| `measurement` | What took longer | What to measure |
+| --- | --- | --- |
+| `loader` | Waiting for the data loader | The loader alone, without the model |
+| `preprocessing` | `preprocess_batch` | Preprocessing alone, on the same batches |
+| `transfer` | The device transfer call | The transfer alone, synchronized on a GPU |
+| `garbage_collection` | Python garbage collection | The generation and duration of each collection |
+| `device` | The CUDA work interval | A few steps with `torch.profiler`, including CUDA |
+| `cpu` | CPU work in the rest of the batch | CPU activity with `torch.profiler` |
+| `waiting` | Waiting in the rest of the batch | What the training thread waits for |
+
+A `drift` alert captures no normal batch. Only `loader` and
+`garbage_collection` can be suggested for it, always with low confidence.
+
+`message` explains the measurement. `source` lists the compared batches, the
+share of the added time in each part and the record numbers in
+`timeline.json`. The shares for garbage collection, CPU time and CUDA work
+overlap the others. `limitations` lists what the evidence cannot show.
+`confidence` is `medium` or `low`, and never high, because only one or two slow
+batches are captured. It is `medium` when one part of a `repeated` slowdown
+explains at least 80% and no other rank raised an alert at the same place.
+`cpu` and `waiting` also need CUDA times for it.
+
+Without a suggestion, `measurement` is `null` and `reason` is one of these.
+
+| `reason` | Meaning |
+| --- | --- |
+| `insufficient` | There are no two captured batches that differ enough. This includes every `spike`. |
+| `interrupted` | The investigation did not finish, or the recording of any rank did not. |
+| `missing_records` | A rank is missing or has gaps in its records. |
+| `suppressed` | The same rank has other alerts that were only counted. |
+| `interference` | `possible_interference` lists another rank, or is `null`. |
+| `unclear` | No part explains enough of the added time. |
+| `malformed` | The evidence has missing or invalid values. |
+
+Expect `suppressed` when a `repeated` slowdown continues for more than about
+100 batches after its alert. Its later alerts fall in the 1,000 iteration pause
+and are only counted. The captured batches are still shown, so you can compare
+them yourself.
+
+Expect `interference` when several ranks start investigations at about the same
+time. This is common in distributed training, where ranks wait for each other
+and slow down together. A `spike` on another rank collects no detail, so it
+only lowers the confidence.
+
+To use the same advice in your own tool, pass the plain dictionaries from
+`report.json`. The function changes neither of them.
+
+```python
+import json
+from pathlib import Path
+
+from dl_core.performance import suggest_measurement
+
+anomalies = json.loads(Path("report.json").read_text())["anomalies"]
+if anomalies is not None:
+    for incident in anomalies["incidents"]:
+        print(suggest_measurement(incident, anomalies)["message"])
+```
 
 ## `dl-init`
 

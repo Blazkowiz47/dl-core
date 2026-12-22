@@ -273,18 +273,52 @@ def test_training_alerts_name_armed_peers_as_possible_interference() -> None:
     assert anomalies["suppressed"] == {"0": {}, "1": None, "2": {"cooldown": 3}}
 
 
-@pytest.mark.parametrize(("compared", "overlaps"), [(16, False), (96, True)])
-def test_drift_overlap_covers_every_compared_batch(compared: int, overlaps: bool) -> None:
+@pytest.mark.parametrize(("evidence", "overlaps"), [
+    ({"compared": 16, "first_iteration": 53}, False),
+    ({"compared": 16, "first_iteration": 52}, True),  # Similar batches can be far apart.
+    ({"compared": 16}, True),  # Older records do not say where the evidence begins.
+])
+def test_alert_overlap_covers_the_whole_range_of_its_evidence(
+    evidence: dict[str, int], overlaps: bool,
+) -> None:
     incidents = compare_ranks({
         0: [
             _anomaly("open", id=1, alert=_alert(50, "repeated")),
-            _anomaly("captured", id=1, attempts=2, found=True),
+            _anomaly("captured", id=1, attempts=2, found=True),  # Iterations 51 and 52.
             _anomaly("closed", id=1, reason=None), _END,
         ],
-        1: [_anomaly("open", id=1, alert=_alert(120, "drift") | {"compared": compared}), _END],
+        1: [_anomaly("open", id=1, alert=_alert(120, "drift") | evidence), _END],
     })["anomalies"]["incidents"]
     drift, = (item for item in incidents if item["rank"] == 1)
     assert bool(drift["possible_interference"]) == overlaps
+
+
+@pytest.mark.parametrize(("peer_alert", "attempts", "overlaps"), [
+    (51, 17, True),  # Both ranks alerted together and watched the same batches.
+    (63, 2, True),  # Armed later, between the two captured batches.
+    (67, None, True),  # Armed later, and its end was never recorded.
+    (52, 2, False),  # Finished before the first captured batch.
+    (68, 2, False),  # Armed after the last captured batch.
+])
+def test_captured_batches_overlap_with_peers_that_arm_later(
+    peer_alert: int, attempts: int | None, overlaps: bool,
+) -> None:
+    peer = [_anomaly("open", id=4, alert=_alert(peer_alert, "drift"))]
+    if attempts is not None:
+        peer += [_anomaly("captured", id=4, attempts=attempts, found=True),
+                 _anomaly("closed", id=4, reason=None)]
+    incidents = compare_ranks({
+        0: [
+            _anomaly("open", id=1, alert=_alert(51, "repeated") | {"first_iteration": 11}),
+            _anomaly("captured", id=1, attempts=17, found=True,
+                     steps=[{"iteration": 62}, {"iteration": 68}]),
+            _anomaly("closed", id=1, reason=None), _END,
+        ],
+        1: [*peer, _END],
+    })["anomalies"]["incidents"]
+    assert incidents[0]["possible_interference"] == (
+        [{"rank": 1, "id": 4, "end_known": attempts is not None}] if overlaps else []
+    )
 
 
 def test_evaluation_alerts_overlap_only_within_the_same_evaluation() -> None:
