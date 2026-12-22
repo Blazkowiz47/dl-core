@@ -150,9 +150,14 @@ class Profiler:
         interval: int = 100, jitter: float = 0.2, cuda: bool = False,
         max_steps: int = 128,
         critical_paths: dict | None = None, overrides: dict | None = None,
+        anomalies: bool = False,
     ) -> None:
         if mode not in {"route", "direct", "adaptive", "detailed"}:
             raise ValueError(f"Unknown profiling mode {mode!r}")
+        if type(anomalies) is not bool:
+            raise ValueError("Expected a boolean anomalies setting")
+        if anomalies and mode != "adaptive":
+            raise ValueError(f"profile.anomalies requires mode 'adaptive', got {mode!r}")
         if any(type(value) is not int for value in (initial_steps, interval, max_steps)):
             raise ValueError("Expected integer profiling step counts")
         if type(jitter) not in (float, int) or type(cuda) is not bool:
@@ -181,6 +186,12 @@ class Profiler:
         self._times: dict[str, _Times] = {}
         self._pending_times: list[tuple[str, int, int]] = []
         self.events: deque[tuple[_Times, Any, Any]] = deque()
+        # Separate rings keep a long evaluation from evicting training history.
+        self.summaries: dict[str, deque[dict]] | None = {
+            phase: deque(maxlen=64) for phase in ("train", "validation", "test")
+        } if anomalies else None
+        self.open_batch: dict[str, Any] | None = None
+        self._wait: _Frame | None = None
         self.rank = 0
         self.world_size = 1
         self.rng = Random(0)
@@ -242,6 +253,8 @@ class Profiler:
         phase = graph["phase"]
         if graph["sample"]:
             self.detailed[phase] += 1
+            if self.open_batch is not None:
+                self.open_batch["traced"] = True
         fingerprint = step.fingerprint()
         if self.mode != "route":
             _, route, handoffs = fingerprint
@@ -326,6 +339,10 @@ class Profiler:
                 parent.children += 1
             frame = _Frame(label, now)
             self._frames.set((*frames, frame))
+            # Nested scopes inherit the component type, so track the outer wait.
+            if (self.open_batch is not None and self._wait is None
+                    and ctx.component_type == "data_wait"):
+                self._wait = frame
             if self.step is not None:
                 self.step.enter(ctx, now)
                 if self.cuda and self.step.graph["sample"]:
@@ -337,6 +354,12 @@ class Profiler:
         frame = frames[-1]
         self._frames.set(frames[:-1])
         elapsed = now - frame.start
+        if frame is self._wait:
+            self._wait = None
+            batch = self.open_batch
+            if batch is not None:
+                key = "data_wait_ns" if batch["rows"] is None else "lookahead_wait_ns"
+                batch[key] += elapsed
         if len(frames) > 1:
             parent = frames[-2]
             parent.children -= 1

@@ -17,6 +17,7 @@ from dl_core.diagnostics.distributed import collective_site
 from dl_core.execution import execution_scope
 from dl_core.execution.monitoring import MetricResult, MetricStatus
 from dl_core.execution.scheduling import ScheduleManager
+from dl_core.profiling import begin_batch, end_batch, observe_batch
 from dl_core.utils import MeterTracker
 
 from .base_trainer import BaseTrainer
@@ -598,6 +599,7 @@ class Trainer(BaseTrainer):
                 if hasattr(self.dataset_wrapper, "validate_batch"):
                     self.dataset_wrapper.validate_batch(batch, size)
         self._logical_batch_size = size
+        observe_batch(batch, size)
         self.callbacks.on_batch_start(batch_idx, "train", batch)
 
         # Combine the observed sample total with reliable exhaustion
@@ -707,6 +709,7 @@ class Trainer(BaseTrainer):
             if restored:
                 self.recovery.resume_rng()
             while completed < budget.limit:
+                summary = begin_batch("train", state.cycle_cursor, state)
                 skipped = state.skipped_steps.get(ref, 0)
                 if self._data_iterator is None:
                     self.iteration_in_cycle = 0
@@ -773,6 +776,8 @@ class Trainer(BaseTrainer):
                         self.stop_reason = "preemption"
                         self.recovery.request(urgent=True)
                         final = completed >= budget.limit
+                # Leave evaluation, reporting and checkpoints out of batch timing.
+                end_batch(summary, state, boundary=cycle_end)
                 self._service_schedules(final, preempting=urgent)
                 if final or (self.stop_training and (self.SUPPORTS_RECOVERY or not self._accumulation_pending())):
                     break

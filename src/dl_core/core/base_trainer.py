@@ -32,7 +32,9 @@ from dl_core.core.base_metric_manager import BaseMetricManager
 from dl_core.diagnostics.distributed import collective_site
 from dl_core.execution import ExecutionContext, TrainingState, current_context, execution_scope
 from dl_core.execution.monitoring import MetricResult, MetricStatus
-from dl_core.profiling import observe_inputs, trace_step
+from dl_core.profiling import (
+    begin_batch, end_batch, observe_batch, observe_inputs, trace_step,
+)
 from dl_core.utils.config import resolve_config, snapshot_config, write_config_snapshot
 from dl_core.utils import (
     MeterTracker,
@@ -2313,6 +2315,7 @@ class BaseTrainer(ComponentDefaults, Optimization):
             exhausted = object()
             with tqdm(desc=split, leave=False, disable=not show_progress) as pbar:
                 batch_idx = 0
+                summary = begin_batch(split, batch_idx, self.state)
                 while True:
                     with execution_scope(component_type="data_wait", component_name=split):
                         batch = next(loader, exhausted)
@@ -2322,6 +2325,7 @@ class BaseTrainer(ComponentDefaults, Optimization):
                         continue
                     batch = self.accelerator.to_device(self.preprocess_batch(batch, split))
                     self._logical_batch_size = self._get_batch_size(batch)
+                    observe_batch(batch, self._logical_batch_size)
                     self.callbacks.on_batch_start(batch_idx, split, batch)
                     start = time.monotonic()
                     values = self._step(split, batch, batch_idx)
@@ -2333,6 +2337,10 @@ class BaseTrainer(ComponentDefaults, Optimization):
                         pbar.update()
                         pbar.set_postfix(meters.get_postfix(self.pbar_metrics.get(split, [])))
                     batch_idx += 1
+                    end_batch(summary, self.state)
+                    summary = begin_batch(split, batch_idx, self.state)
+                # Discard the final exhaustion check, which has no batch.
+                end_batch(summary, self.state)
 
         values = self._collect_eval_meters(meters, local_samples, split)
         evaluation_id = self.state.evaluation_id + 1
