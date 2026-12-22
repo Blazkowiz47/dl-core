@@ -18,6 +18,7 @@ import torch
 
 from dl_core.execution import ExecutionContext, current_context
 from .critical import CriticalPaths
+from .detector import new_detector
 from .report import merge_reports, write_reports
 
 _active: ContextVar[Profiler | None] = ContextVar("active_profiler", default=None)
@@ -190,6 +191,8 @@ class Profiler:
         self.summaries: dict[str, deque[dict]] | None = {
             phase: deque(maxlen=64) for phase in ("train", "validation", "test")
         } if anomalies else None
+        self.detector = new_detector() if anomalies else None
+        self.alerts: deque[dict] = deque(maxlen=16)
         self.open_batch: dict[str, Any] | None = None
         self._wait: _Frame | None = None
         self.rank = 0

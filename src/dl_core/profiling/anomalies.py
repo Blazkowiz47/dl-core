@@ -8,6 +8,7 @@ from typing import Any
 
 from dl_core.execution import TrainingState
 
+from .detector import check_batch
 from .profiler import _active
 
 
@@ -62,3 +63,6 @@ def end_batch(
     pending = summary["phase"] == "train" and any(state.accumulation_steps.values())
     summary["updates"] = updates if updates or pending else None
     profile.summaries[summary["phase"]].append(summary)
+    alert = check_batch(profile.detector, summary)
+    if alert is not None:
+        profile.alerts.append(alert)
