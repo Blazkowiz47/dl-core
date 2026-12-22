@@ -3,6 +3,17 @@
 The main README shows only the latest release. This page preserves the
 release-by-release changes that were previously shown there.
 
+## 0.1.18
+
+- Ordinary trainers can resume with ordered, nonpersistent data workers
+  when the dataset wrapper declares and satisfies the replay requirements.
+- Worker initialization seeds augmentation pipelines and supports private
+  random streams. Setup reports and checkpoint manifests explain which
+  loaders can resume and which settings prevent strict recovery.
+- New projects require `deep-learning-core>=0.1.18,<0.2`. See the
+  [worker replay guide](readme/guide/4_migrating_training.md#worker-replay)
+  before enabling recovery in an existing project.
+
 ## 0.1.17
 
 - Ordinary trainers added component contracts, staged configuration

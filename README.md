@@ -10,16 +10,17 @@ extras and companion extension packages.
 Trainers own reusable optimization and rollout loops. Experiment repositories
 own and register neural model architectures.
 
-## What's New in 0.1.18?
+## What's New in 0.1.19?
 
-- Ordinary trainers can resume with ordered, nonpersistent data workers
-  when the dataset wrapper declares and satisfies the replay requirements.
-- Worker initialization seeds augmentation pipelines and supports private
-  random streams. Setup reports and checkpoint manifests explain which
-  loaders can resume and which settings prevent strict recovery.
-- New projects require `deep-learning-core>=0.1.18,<0.2`. See the
-  [worker replay guide](readme/guide/4_migrating_training.md#worker-replay)
-  before enabling recovery in an existing project.
+- Ordinary trainers can [detect slow batches](#diagnose-a-training-attempt)
+  during training, validation and testing. Set `diagnostics.profile.anomalies`
+  to `true` to capture spikes and investigate recurring delays or sustained
+  slowdowns. Detection is off by default.
+- The offline report compares loader waits and metric finalization across
+  ranks, even when validation shards have different sizes. It suggests what
+  to measure next when the evidence is sufficient.
+- New projects require `deep-learning-core>=0.1.19,<0.2`. Existing projects
+  can keep their current configuration after upgrading.
 
 See the
 [implementation status](readme/design/implementation-status.md) for tested
@@ -480,13 +481,14 @@ profiling or `diagnostics: false` to disable both. The `compact` and
 `delete` actions operate on a single attempt's diagnostics. See the
 [diagnostics settings](readme/technical/1_configuration.md#diagnostics-and-profiling).
 
-To find slow batches automatically, turn on anomaly detection. It is off by
-default.
+To investigate slow batches, enable detection before starting the run.
+Keep the default `adaptive` profiling mode.
 
 ```yaml
 diagnostics:
   profile:
     anomalies: true
+    cuda: true  # Optional. Measure intervals on the current CUDA stream.
 ```
 
 Each rank compares batch times with earlier, similar batches. After repeated
@@ -497,13 +499,15 @@ includes every recorded alert. When the evidence is strong enough, both also
 [suggest what to measure next](readme/technical/2_entry_points.md#suggested-next-measurement).
 Detection never changes your configuration or adds collectives. See
 [performance anomalies](readme/technical/1_configuration.md#performance-anomalies)
-for the exact rules and limits.
+for the exact rules and limits. CUDA intervals can include idle time.
 
 Measure the cost on your workload before comparing runs with different
 diagnostic settings. Small steps with many critical transformations can
 approach detailed tracing costs. To compare policies locally, run
 `uv run python scripts/benchmark_critical_paths.py`. For the added cost of
-anomaly detection, run `uv run python scripts/benchmark_anomalies.py`.
+anomaly detection, run `uv run python scripts/benchmark_anomalies.py` from
+the checkout. The [synthetic benchmark](readme/design/implementation-status.md#anomaly-detection-overhead)
+shows why the extra timing matters most on very short steps.
 
 ## Scaffold integrations
 

@@ -25,6 +25,32 @@ The CUDA checks cover precision, asynchronous staging and sampled timing.
 Ruff and `uv build --no-sources` passed for all four packages. The wheels
 were checked against each source module and bundled template.
 
+## Anomaly detection overhead
+
+The 0.1.19 synthetic CPU benchmark compares adaptive profiling with anomaly
+detection on and off. Each pair uses the same workload and diagnostics.
+The investigation workload slows every 17th batch in both runs, triggering
+one investigation over 150 batches with detection enabled. The table shows
+median percentage overhead across pairs, excluding setup and final reports.
+
+| Simulated work per batch | Pairs per comparison | Healthy | With investigation |
+|---|---:|---:|---:|
+| 0.2 ms | 36 | 4.88% | 5.80% |
+| 10 ms | 12 | 0.30% | 0.31% |
+
+Only the 10 ms workload met both targets of under 1% healthy and under 3%
+with an investigation. These numbers measure host overhead on one machine.
+Measure a representative run before enabling detection across a sweep.
+
+In the separate simulated timing checks with 20% jitter, 494 of 500 healthy
+runs had no false alert. The detector passed 497 of 500 periodic slowdown
+cases and 490 of 500 sustained drift cases. The median delay for drift was
+82 batches. These checks do not measure live multi-GPU performance.
+
+```bash
+uv run python scripts/benchmark_anomalies.py --runs 500 --repeats 12 --output /tmp/anomalies.json
+```
+
 ## Cost of the default diagnostics
 
 This table records the original M1–M6 implementation before compact scope
@@ -201,7 +227,8 @@ case. The Gloo benchmark starts local rank processes.
 
 The companion regression runs used `dl-core` 0.1.17, `dl-azure` 0.0.31,
 `dl-mlflow` 0.0.17 and `dl-wandb` 0.0.18. New scaffolds require `dl-core`
-0.1.18 for worker replay and keep the same companion minimums.
+0.1.19 and keep the same companion minimums. Worker replay is available
+from 0.1.18 and opt-in anomaly detection from 0.1.19.
 Verify installation from the target
 index before using them in a deployed project. Use one tracking backend per
 project. Offline storage and tracking doubles cover API behavior only.

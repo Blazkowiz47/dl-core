@@ -1,6 +1,6 @@
 # dl-core documentation
 
-These guides describe the 0.1.18 source checkout. See the
+These guides describe the 0.1.19 source checkout. See the
 [package README](../README.md) for setup and the
 [release history](../RELEASES.md) for earlier versions.
 
@@ -8,6 +8,9 @@ These guides describe the 0.1.18 source checkout. See the
   to try the generated classification route before connecting real data.
 - **Updating a project?** See [Migrating ordinary training](./guide/4_migrating_training.md)
   for trainer APIs, component names, units, schedules and recovery limits.
+- **Investigating a slowdown?** Enable [anomaly detection](./technical/1_configuration.md#performance-anomalies)
+  before the run, then [read the incident history](./technical/2_entry_points.md#reading-the-incident-history)
+  to compare batches, ranks and metric finalization.
 - **Checking coverage?** See [Implementation status](./design/implementation-status.md)
   for tested combinations and outstanding validation.
 
@@ -115,5 +118,6 @@ declaration), `launch_config.yaml` (composed inputs) and
 `config_sources.json` records where values came from.
 
 - [Diagnose a training attempt](../README.md#diagnose-a-training-attempt)
+- [Interpret suggested measurements and missing evidence](./technical/2_entry_points.md#suggested-next-measurement)
 - [Select evaluated weights or restore training](../README.md#checkpoint-selection-and-recovery)
 - [Preview, launch and resume sweeps](../README.md#sweep-preview-and-execution)
