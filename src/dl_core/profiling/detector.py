@@ -17,6 +17,14 @@ def new_detector() -> dict[str, Any]:
     return {"groups": {}, "phases": {}}
 
 
+def batch_group(summary: dict[str, Any]) -> tuple[str, int | None, int | None]:
+    """Identify comparable batches by phase, optimizer updates and input size."""
+    # Quarter-octave buckets separate size changes of about 20 percent.
+    elements = summary["elements"]
+    size = round(4 * log2(elements)) if elements else None
+    return summary["phase"], summary["updates"], size
+
+
 def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any] | None:
     """Judge a batch against earlier similar batches, then add it to their history.
 
@@ -35,10 +43,7 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
             or summary.get("armed")):
         return None
 
-    # Quarter-octave buckets separate size changes of about 20 percent.
-    elements = summary["elements"]
-    size = round(4 * log2(elements)) if elements else None
-    key = name, summary["updates"], size
+    key = batch_group(summary)
     group = detector["groups"].get(key)
     if group is None:
         if len(detector["groups"]) == _GROUPS:
@@ -49,8 +54,8 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
         }
 
     wall = summary["wall_ns"]
-    observed, reference = wall, group["median"]
-    judged = group["limit"] > 0
+    observed, reference, limit = wall, group["median"], group["limit"]
+    judged = limit > 0
     kind = None
     if judged:
         # Integer totals stay exact while the window moves.
@@ -60,7 +65,7 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
             phase["total"] -= old
             phase["lost"] -= excess
             phase["slow"] -= excess > 0
-        excess = wall - reference if wall > group["limit"] else 0
+        excess = wall - reference if wall > limit else 0
         window.append((wall, excess))
         phase["total"] += wall
         phase["lost"] += excess
@@ -99,8 +104,8 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
         phase["quiet"] = _WINDOW
     return {
         "kind": kind, "phase": name, "iteration": summary["iteration"],
-        "batch": summary["batch"], "updates": summary["updates"], "size": size,
-        "observed_ns": observed, "reference_ns": reference,
+        "batch": summary["batch"], "updates": summary["updates"], "size": key[2],
+        "observed_ns": observed, "reference_ns": reference, "limit_ns": limit,
         "slow": phase["slow"], "eligible": len(phase["window"]),
         "lost": phase["lost"] / phase["total"],
     }

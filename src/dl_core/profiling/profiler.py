@@ -19,6 +19,7 @@ import torch
 from dl_core.execution import ExecutionContext, current_context
 from .critical import CriticalPaths
 from .detector import new_detector
+from .incidents import end_incidents, new_incidents
 from .report import merge_reports, write_reports
 
 _active: ContextVar[Profiler | None] = ContextVar("active_profiler", default=None)
@@ -193,6 +194,7 @@ class Profiler:
         } if anomalies else None
         self.detector = new_detector() if anomalies else None
         self.alerts: deque[dict] = deque(maxlen=16)
+        self.incidents = new_incidents() if anomalies else None
         self.open_batch: dict[str, Any] | None = None
         self._wait: _Frame | None = None
         self.rank = 0
@@ -207,6 +209,8 @@ class Profiler:
 
     def __exit__(self, *exc: Any) -> None:
         _active.reset(self.token)
+        if self.incidents is not None:
+            end_incidents(self, "session" if exc[0] is None else "error")
         elapsed = monotonic_ns() - self.start
         if self.events:
             self._drain(wait=exc[0] is None)

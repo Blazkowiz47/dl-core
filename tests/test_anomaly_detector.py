@@ -35,7 +35,7 @@ def test_one_spike_is_reported_once_with_its_reference() -> None:
     assert alert == {
         "kind": "spike", "phase": "train", "iteration": 40, "batch": 40,
         "updates": 1, "size": 40, "observed_ns": 400, "reference_ns": 100,
-        "slow": 1, "eligible": 30, "lost": 300 / 3300,
+        "limit_ns": 150, "slow": 1, "eligible": 30, "lost": 300 / 3300,
     }
 
 

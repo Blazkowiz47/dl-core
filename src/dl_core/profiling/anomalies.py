@@ -1,4 +1,4 @@
-"""Opt-in, in-memory summaries of recent training and evaluation batches."""
+"""Opt-in summaries of recent batches, recorded only as evidence for an anomaly."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Any
 from dl_core.execution import TrainingState
 
 from .detector import check_batch
+from .incidents import close_incident, handle_alert, observe_incident
 from .profiler import _active
 
 
@@ -17,6 +18,10 @@ def begin_batch(phase: str, index: int, state: TrainingState) -> dict[str, Any] 
     profile = _active.get()
     if profile is None or profile.summaries is None:
         return None
+    active = profile.incidents["active"]
+    if active is not None and active["alert"]["phase"] != phase:
+        close_incident(profile, "phase")
+        active = None
     profile.open_batch = {
         "phase": phase, "iteration": state.iteration, "batch": index,
         "start_ns": monotonic_ns(), "wall_ns": 0,
@@ -26,6 +31,8 @@ def begin_batch(phase: str, index: int, state: TrainingState) -> dict[str, Any] 
         "updates": sum((*state.optimizer_steps.values(), *state.skipped_steps.values())),
         "boundary": index == 0, "traced": False,
     }
+    if active is not None and active["armed"]:
+        profile.open_batch["armed"] = True
     return profile.open_batch
 
 
@@ -63,6 +70,8 @@ def end_batch(
     pending = summary["phase"] == "train" and any(state.accumulation_steps.values())
     summary["updates"] = updates if updates or pending else None
     profile.summaries[summary["phase"]].append(summary)
+    observe_incident(profile, summary)
     alert = check_batch(profile.detector, summary)
     if alert is not None:
         profile.alerts.append(alert)
+        handle_alert(profile, alert)
