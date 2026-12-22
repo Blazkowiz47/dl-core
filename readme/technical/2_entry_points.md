@@ -74,7 +74,8 @@ uv run dl-core diagnostics report "$ATTEMPT"
 ```
 
 Inspect `report.html`, `report.json` and `timeline.json` in that directory.
-Read entry, return and failure events separately. Different evaluation batch
+The page links to the other files. Read entry, return and failure events
+separately. Different evaluation batch
 counts can be valid. Missing events or incomplete histories limit conclusions
 about the cause of a stall. Native DDP collectives, compiled operations
 and cached aliases can be absent from the recording. Allow disk space for
@@ -101,6 +102,50 @@ stop before its current path or outstanding history block is written.
 The other actions are `compact` to repack history and `delete` to remove
 an attempt. Only maintain a completed attempt after checking its path and
 preserving any evidence you need.
+
+#### Reading the incident history
+
+With [anomaly detection](1_configuration.md#performance-anomalies) enabled,
+`report.html` has a "Performance anomalies" section. The same data is in
+`report.json` under `anomalies`, which is `null` when nothing was recorded.
+
+Open an incident to see
+
+- the alert, with the observed time, the reference and the slow limit
+- similar batches up to the alert and in the follow-up, with their medians
+- the captured batches side by side, including CUDA timings that arrived later
+- collectives at the alert's training iteration, matched by group sequence
+- the record numbers (`seq`) of the full rows in `timeline.json`
+
+An investigation ends in one of these states.
+
+| Status | Meaning |
+| --- | --- |
+| `closed` | The follow-up is complete. A match may still not have been captured. |
+| `incomplete` | It ended early. The reason is `phase`, `evaluation`, `session` or `error`. |
+| `interrupted` | No closing record exists because the rank stopped or is still running. |
+| `unrecorded` | The rank finished, but the closing record was lost. |
+
+A `pending` CUDA marker has no recorded result, for example after the process
+was killed. If the report cannot find the batch for a late result, it counts
+the result under `unmatched_cuda`.
+
+`possible_interference` lists ranks that may have been collecting detail while
+an alert's evidence was recorded. Check for overlap before drawing conclusions
+about the cause. `null` means that the overlap is unknown.
+
+Ranks are matched by training iteration, evaluation ID and collective order.
+Their clocks are never compared. Evaluation batches are not paired across
+ranks, so uneven batch or sample counts are not errors. Collective times
+include waiting for peers. Those marked `submission_only` cover the host call
+and can miss device work.
+
+`uncertain_ranks` lists ranks with missing or damaged records. Their alerts or
+watched batches may be absent from the report. For a stopped run, also check
+the last entered call of each rank and the first observed divergence on the
+same page. The page shows up to 100 incidents, investigations first, while
+`report.json` contains all recorded ones. Both cover the latest 100
+evaluations and any earlier ones with alerts.
 
 ## `dl-init`
 

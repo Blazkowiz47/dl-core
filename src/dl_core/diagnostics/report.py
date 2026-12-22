@@ -17,7 +17,7 @@ import sqlite3
 from tempfile import NamedTemporaryFile
 from typing import Any
 
-from .anomalies import collect, correlate, new_evidence
+from .anomalies import collect, correlate, new_evidence, render
 from .recorder import iter_events
 from .session import attempt_lock
 
@@ -359,7 +359,10 @@ def report_attempt(attempt: Path) -> dict[str, Any]:
             if counts[rank]:
                 output.write(",")
             output.write(json.dumps(row, separators=(",", ":")))
-            tails[rank].append(row)
+            # The incident history covers these batch rows. Keep them out of the page.
+            tails[rank].append(row if row["kind"] != "anomaly" else {
+                key: value for key, value in row.items() if key not in ("before", "steps", "after")
+            })
             counts[rank] += 1
             yield row
         output.write("]")
@@ -386,8 +389,8 @@ def report_attempt(attempt: Path) -> dict[str, Any]:
         'summary{cursor:pointer}details{margin:1em 0}</style>',
         f"<h1>Diagnostics · {escape(attempt.name)}</h1>",
     ]
-    for name in ("performance.json", "execution_graph.html", "timeline.json"):
-        if name == "timeline.json" or (attempt / name).is_file():
+    for name in ("report.json", "timeline.json", "performance.json", "execution_graph.html"):
+        if name in ("report.json", "timeline.json") or (attempt / name).is_file():
             html.append(f'<a href="{name}">{name}</a> ')
     mismatch = summary["first_divergence"]
     if mismatch:
@@ -428,8 +431,9 @@ def report_attempt(attempt: Path) -> dict[str, Any]:
     if slowest := summary["slowest_component"]:
         html.append(f"<p>Longest observed component call · {escape(slowest['component_name'] or '')} "
                     f"on rank {slowest['rank']} took {slowest['duration_ns'] / 1e6:.3f} ms</p>")
+    html.extend(render(summary["anomalies"], attempt))
+    html.append("<h2>Coverage</h2>")
     html.extend(f"<p>{escape(warning)}</p>" for warning in summary["coverage"])
-    html.append(f"<details><summary>Full summary</summary><pre>{escape(rendered)}</pre></details>")
     for rank, events in tails.items():
         html.append(f"<details><summary>Rank {rank} · last {len(events)} "
                     f"of {counts[rank]} records</summary><pre>")

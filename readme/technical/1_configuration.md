@@ -649,6 +649,74 @@ Global `profile.mode` supports `route` for calls, `direct` for identities,
 operations. Model internals are opaque. Unique storage matches are inferred
 and can be unavailable for inference tensors. No tensor values are recorded.
 
+### Performance anomalies
+
+Anomaly detection is off by default. It needs the default `adaptive` profiling
+mode, and any other mode raises an error when the run starts.
+
+```yaml
+diagnostics:
+  profile:
+    anomalies: true
+    cuda: true  # Optional. Adds CUDA timings on supported hardware.
+```
+
+Each rank watches its own batch times in training, validation and test. It
+compares a batch only with earlier batches from the same phase that have a
+similar number of tensor elements and the same number of optimizer updates.
+Judging starts after eight such batches. Some batches are never judged. These
+are the first three of each phase, the first of every data cycle or
+evaluation, the last of a training cycle and any with sampled tracing.
+
+A batch is slow when it takes more than 1.5 times the recent median and is
+more than six median absolute deviations above it. Three kinds of alert are
+recorded.
+
+| Alert | Rule | What happens |
+| --- | --- | --- |
+| `repeated` | At least 3 of the last 64 judged batches are slow, and their excess is at least 5% of the total time | Starts an investigation |
+| `drift` | The median of the last 16 similar batches is at least 20% above that of the first 16 | Starts an investigation |
+| `spike` | One slow batch takes at least 3 times the recent median | Saves up to 32 recent batch times, without extra detail |
+
+An investigation collects extra detail for up to 32 batches. For `repeated`,
+it stops at the next similar slow batch and also keeps the closest normal
+batch before it. For `drift`, it keeps the next two similar batches. Detail
+collection then ends, and eight more batches are recorded as a follow-up.
+
+The detail covers preprocessing, the device transfer call, CPU time, page
+faults and context switches of the training thread, and Python garbage
+collection. Page faults and context switches need Linux. With `cuda: true`,
+watched batches also get CUDA timestamps that are read later without waiting
+for the device. This setting also turns on the sampled component timings
+described above.
+
+Each rank records at most three investigations and five spikes per attempt.
+A new investigation can start 1,000 iterations after the previous one ends.
+Alerts beyond these limits are counted by reason but not saved. After a
+`repeated` or `drift` alert, the phase raises no alerts for its next 64 judged
+batches, and these are not counted.
+
+Batch summaries stay in memory and are written only with an alert. Each
+evaluation adds two small records with local batch counts, loader waits and
+the time spent finalizing each metric manager. Detection adds no collectives,
+never changes settings and never stops a run.
+
+Keep these limits in mind.
+
+- Timing is measured on the host. Slow GPU work appears only when the host
+  waits for it.
+- CUDA times are intervals on one stream and can include idle gaps.
+- Garbage collection is measured for the whole process. The other detail does
+  not cover data loader workers.
+- Collecting detail can slow the watched batches. In distributed training,
+  this can also delay other ranks.
+- An alert shows when a slowdown happened. It does not prove the cause.
+- `Trainer` and its subclasses are covered. Reinforcement learning trainers
+  and trainers that replace the standard training or evaluation loop are not.
+
+Compare a short run with and without the setting to measure its cost on your
+workload. See [reading the incident history](2_entry_points.md#reading-the-incident-history).
+
 ## Reproducibility
 
 Generated base configs expose reproducibility at the root level:

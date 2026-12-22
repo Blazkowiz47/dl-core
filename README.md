@@ -480,6 +480,24 @@ profiling or `diagnostics: false` to disable both. The `compact` and
 `delete` actions operate on a single attempt's diagnostics. See the
 [diagnostics settings](readme/technical/1_configuration.md#diagnostics-and-profiling).
 
+To find slow batches automatically, turn on anomaly detection. It is off by
+default.
+
+```yaml
+diagnostics:
+  profile:
+    anomalies: true
+```
+
+Each rank compares batch times with earlier, similar batches. After repeated
+slow batches or a lasting slowdown, it collects extra detail for a few batches
+and then stops. `report.html` shows up to 100 incidents with captured batches,
+follow-up timing and possible interference between ranks. `report.json`
+includes every recorded alert.
+Detection never changes your configuration or adds collectives. See
+[performance anomalies](readme/technical/1_configuration.md#performance-anomalies)
+for the exact rules and limits.
+
 Measure the cost on your workload before comparing runs with different
 diagnostic settings. Small steps with many critical transformations can
 approach detailed tracing costs. To compare policies locally, run
