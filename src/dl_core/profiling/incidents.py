@@ -19,7 +19,10 @@ _SPIKES = 5
 
 def new_incidents() -> dict[str, Any]:
     """Return empty investigation state for one rank and session."""
-    return {"active": None, "opened": 0, "spikes": 0, "ready_at": 0, "suppressed": {}}
+    return {
+        "active": None, "opened": 0, "spikes": 0, "ready_at": 0, "suppressed": {},
+        "awaiting": {},  # Captured batch start times whose CUDA results are pending.
+    }
 
 
 def _write(profile: Profiler, status: str, **fields: Any) -> None:
@@ -92,8 +95,23 @@ def observe_incident(profile: Profiler, summary: dict[str, Any]) -> None:
 
 def _disarm(profile: Profiler, active: dict[str, Any], found: bool) -> None:
     active["armed"] = False
+    for step in active["steps"]:
+        cuda = step.get("detail", {}).get("cuda")
+        if cuda is not None and cuda["status"] == "pending":
+            profile.incidents["awaiting"][step["start_ns"]] = active["id"]
     _write(profile, "captured", id=active["id"], attempts=active["attempts"],
            found=found, steps=active["steps"])
+
+
+def publish_markers(profile: Profiler, item: dict[str, Any]) -> None:
+    """Record a CUDA result that arrived after its batch was captured.
+
+    Join on rank and ``start_ns``. Evaluation can repeat an iteration and batch.
+    """
+    incident = profile.incidents["awaiting"].pop(item["start_ns"], None)
+    if incident is not None:
+        _write(profile, "cuda", id=incident, phase=item["phase"], iteration=item["iteration"],
+               batch=item["batch"], start_ns=item["start_ns"], cuda=item["row"])
 
 
 def close_incident(profile: Profiler, reason: str | None = None) -> None:

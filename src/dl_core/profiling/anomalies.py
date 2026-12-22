@@ -11,6 +11,7 @@ from dl_core.execution import TrainingState
 from .detail import start_detail, stop_detail
 from .detector import check_batch
 from .incidents import close_incident, handle_alert, observe_incident
+from .markers import finish_markers, mark_stream, poll_markers, start_markers
 from .profiler import _active
 
 
@@ -40,6 +41,7 @@ def begin_batch(phase: str, index: int, state: TrainingState) -> dict[str, Any] 
         # loader workers from inheriting the garbage collection callback.
         if index:
             start_detail(profile)
+            profile.detail["cuda"] = start_markers(profile)
     return profile.open_batch
 
 
@@ -51,6 +53,9 @@ def mark_batch(name: str | None = None) -> None:
     now = monotonic_ns()
     if name is not None:
         profile.detail["row"][name] = now - profile.detail["mark"]
+        if profile.detail["cuda"] is not None:
+            mark_stream(profile.detail["cuda"])
+            now = monotonic_ns()  # Keep marker submission out of the next stage.
     profile.detail["mark"] = now
 
 
@@ -77,12 +82,21 @@ def end_batch(
     if profile is None or profile.open_batch is not summary:
         return
     profile.open_batch = None
-    detail = stop_detail(profile) if profile.detail is not None else None
+    detail = markers = None
+    if profile.detail is not None:
+        markers = profile.detail["cuda"]
+        if markers is not None and summary["rows"] is not None:
+            mark_stream(markers)
+        detail = stop_detail(profile)
     if summary["rows"] is None:
         return
     summary["wall_ns"] = monotonic_ns() - summary["start_ns"]
     if detail is not None:
         summary["detail"] = detail
+        if markers is not None:
+            finish_markers(profile, summary, markers)
+    if profile.markers:
+        poll_markers(profile)
     summary["boundary"] |= boundary
     # Count successful and skipped updates. Zero means gradients are pending,
     # None means that no optimizer activity was observed.

@@ -39,7 +39,9 @@ def _read() -> tuple[int | None, ...]:
 def start_detail(profile: Profiler) -> None:
     """Watch the current thread and process-wide garbage collection."""
     row = {"gc_ns": 0, "gc_count": 0, "preprocess_ns": None, "to_device_ns": None}
-    detail: dict[str, Any] = {"row": row, "mark": 0, "gc_start": None, "counters": _read()}
+    detail: dict[str, Any] = {
+        "row": row, "mark": 0, "gc_start": None, "cuda": None, "counters": _read(),
+    }
 
     def observe_gc(phase: str, info: dict[str, int]) -> None:
         now = time.monotonic_ns()

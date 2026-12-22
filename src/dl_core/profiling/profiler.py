@@ -21,6 +21,7 @@ from .critical import CriticalPaths
 from .detail import stop_detail
 from .detector import new_detector
 from .incidents import end_incidents, new_incidents
+from .markers import poll_markers
 from .report import merge_reports, write_reports
 
 _active: ContextVar[Profiler | None] = ContextVar("active_profiler", default=None)
@@ -176,6 +177,7 @@ class Profiler:
         self.initial_steps = initial_steps
         self.interval = interval
         self.jitter = jitter
+        self.cuda_requested = cuda
         self.cuda = cuda and torch.cuda.is_available()
         self.step: Any = None
         self.steps: deque[dict] = deque(maxlen=max_steps)
@@ -197,6 +199,7 @@ class Profiler:
         self.alerts: deque[dict] = deque(maxlen=16)
         self.incidents = new_incidents() if anomalies else None
         self.detail: dict[str, Any] | None = None
+        self.markers: list[dict[str, Any]] = []
         self.open_batch: dict[str, Any] | None = None
         self._wait: _Frame | None = None
         self.rank = 0
@@ -218,6 +221,8 @@ class Profiler:
         elapsed = monotonic_ns() - self.start
         if self.events:
             self._drain(wait=exc[0] is None)
+        if self.markers:
+            poll_markers(self, final=True)
         profile = {
             "rank": self.rank, "world_size": self.world_size,
             "elapsed_ns": elapsed, "cuda_enabled": self.cuda,
