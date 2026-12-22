@@ -11,6 +11,7 @@ from dl_core.execution import TrainingState
 from .detail import start_detail, stop_detail
 from .detector import check_batch
 from .incidents import close_incident, handle_alert, observe_incident, write_evaluation
+from .lineage import _tensors
 from .markers import finish_markers, mark_stream, poll_markers, start_markers
 from .profiler import _active
 
@@ -113,8 +114,6 @@ def observe_batch(batch: Any, rows: int) -> None:
     profile = _active.get()
     if profile is None or profile.open_batch is None:
         return
-    from .lineage import _tensors
-
     profile.open_batch["rows"] = rows
     profile.open_batch["elements"] = sum(
         tensor.numel() for _, tensor in islice(_tensors(batch), 64)

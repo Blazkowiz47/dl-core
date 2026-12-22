@@ -193,8 +193,10 @@ def _may_overlap(peer: dict[str, Any], incident: dict[str, Any]) -> bool:
         return False
     if alert["phase"] != "train":
         return _window(peer) == _window(incident)
-    # Drift compares the last 16 batches. Repeated alerts use the detector's window.
-    batches = {"spike": 1, "drift": 16}.get(alert["kind"], alert["eligible"])
+    # Drift records how many batches it compared, except in older records, which
+    # always used 16. Repeated alerts use the detector's window.
+    batches = {"spike": 1, "drift": alert.get("compared", 16)}.get(
+        alert["kind"], alert["eligible"])
     start = peer["alert"]["iteration"] + 1
     return start <= alert["iteration"] and (
         peer["attempts"] is None or start + peer["attempts"] > alert["iteration"] - batches + 1

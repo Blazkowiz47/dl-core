@@ -79,6 +79,47 @@ def test_noisy_group_widens_its_limit() -> None:
     assert _alerts(100, lambda i: _batch(i, 220 if i % 20 == 19 else (100, 140)[i % 2])) == []
 
 
+@pytest.mark.parametrize(("spread", "shifted", "expected"), [
+    (1, 130, [("drift", 50)]),
+    (12, 130, []),  # 30 percent is within three deviations of 24.
+    (12, 200, [("drift", 50)]),
+])
+def test_drift_must_exceed_the_noise(
+    spread: int, shifted: int, expected: list[tuple[str, int]],
+) -> None:
+    # Every eight batches have the same median and a deviation of twice the spread.
+    offsets = (-3, -2, -1, 0, 0, 1, 2, 3)
+    assert _kinds(_alerts(200, lambda i: _batch(
+        i, (100 if i < 40 else shifted) + spread * offsets[i % 8]
+    ))) == expected
+
+
+@pytest.mark.parametrize(("spread", "normal", "expected"), [
+    (12, range(0), [("drift", 194)]),
+    (12, range(300, 318), [("drift", 194)]),  # A short recovery does not repeat the alert.
+    (12, range(152, 400), []),  # A slowdown of 32 batches does not last.
+    (24, range(0), []),  # 30 percent is within one deviation of 48.
+])
+def test_longer_comparison_confirms_lasting_drift_in_noise(
+    spread: int, normal: range, expected: list[tuple[str, int]],
+) -> None:
+    # The shift of 30 percent stays below the limit of the 16 batch comparison.
+    offsets = (-3, -2, -1, 0, 0, 1, 2, 3)
+    alerts = _alerts(400, lambda i: _batch(
+        i, (100 if i < 120 or i in normal else 130) + spread * offsets[i % 8]
+    ))
+    assert _kinds(alerts) == expected
+    for alert in alerts:
+        assert (alert["observed_ns"], alert["reference_ns"], alert["compared"]) == (130, 100, 96)
+
+
+def test_severe_repeated_slowdowns_are_found_in_noise() -> None:
+    offsets = (-3, -2, -1, 0, 0, 1, 2, 3)
+    assert _kinds(_alerts(60, lambda i: _batch(
+        i, 400 if i and i % 17 == 0 else 100 + 12 * offsets[i % 8]
+    ))) == [("spike", 17), ("spike", 34), ("repeated", 51)]
+
+
 @pytest.mark.parametrize("change", [{"traced": True}, {"boundary": True}, {"armed": True}])
 def test_excluded_batches_neither_alert_nor_change_baselines(change: dict) -> None:
     detector = new_detector()

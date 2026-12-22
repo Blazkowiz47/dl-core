@@ -273,6 +273,20 @@ def test_training_alerts_name_armed_peers_as_possible_interference() -> None:
     assert anomalies["suppressed"] == {"0": {}, "1": None, "2": {"cooldown": 3}}
 
 
+@pytest.mark.parametrize(("compared", "overlaps"), [(16, False), (96, True)])
+def test_drift_overlap_covers_every_compared_batch(compared: int, overlaps: bool) -> None:
+    incidents = compare_ranks({
+        0: [
+            _anomaly("open", id=1, alert=_alert(50, "repeated")),
+            _anomaly("captured", id=1, attempts=2, found=True),
+            _anomaly("closed", id=1, reason=None), _END,
+        ],
+        1: [_anomaly("open", id=1, alert=_alert(120, "drift") | {"compared": compared}), _END],
+    })["anomalies"]["incidents"]
+    drift, = (item for item in incidents if item["rank"] == 1)
+    assert bool(drift["possible_interference"]) == overlaps
+
+
 def test_evaluation_alerts_overlap_only_within_the_same_evaluation() -> None:
     def spike(evaluation: int | None) -> dict[str, Any]:
         return _anomaly("spike", evaluation=evaluation, alert=_alert(40, phase="validation"))

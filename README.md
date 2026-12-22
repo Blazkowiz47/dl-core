@@ -501,7 +501,8 @@ for the exact rules and limits.
 Measure the cost on your workload before comparing runs with different
 diagnostic settings. Small steps with many critical transformations can
 approach detailed tracing costs. To compare policies locally, run
-`uv run python scripts/benchmark_critical_paths.py`.
+`uv run python scripts/benchmark_critical_paths.py`. For the added cost of
+anomaly detection, run `uv run python scripts/benchmark_anomalies.py`.
 
 ## Scaffold integrations
 

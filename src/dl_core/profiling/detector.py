@@ -10,6 +10,9 @@ from typing import Any
 _STARTUP = 3
 _GROUPS = 16
 _WINDOW = 64
+# For normal noise, the gap between two medians of 16 batches has a standard error
+# of about 0.66 median absolute deviations. Three deviations are about 4.5 errors.
+_DRIFT_DEVIATIONS = 3
 
 
 def new_detector() -> dict[str, Any]:
@@ -29,8 +32,10 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
     """Judge a batch against earlier similar batches, then add it to their history.
 
     Return at most one alert: ``repeated`` slow batches, ``drift`` from the group's
-    first batches, or an isolated ``spike``. After a repeated or drift alert, the
-    phase stays quiet until its whole window has been replaced.
+    first batches, or an isolated ``spike``. Drift must exceed both 20 percent and
+    the group's usual noise. It compares 16 batches with the first 16, and also 96
+    with the first 96 to find smaller lasting shifts in noise. After a repeated or
+    drift alert, the phase stays quiet until its whole window has been replaced.
     """
     name = summary["phase"]
     phase = detector["phases"].get(name)
@@ -50,7 +55,8 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
             return None
         group = detector["groups"][key] = {
             "times": deque(maxlen=32), "count": 0, "median": 0, "limit": 0,
-            "reference": 0, "drifted": False,
+            "reference": 0, "noise": 0, "deviations": deque(maxlen=2), "drifted": False,
+            "blocks": deque(maxlen=3), "baseline": 0, "lasting": False,
         }
 
     wall = summary["wall_ns"]
@@ -83,15 +89,35 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
         deviation = median_high([abs(value - middle) for value in times])
         group["limit"] = max(1.5 * middle, middle + 6 * deviation)
         if group["count"] == 16:
-            group["reference"] = middle
+            group["reference"], group["noise"] = middle, deviation
         elif group["count"] >= 32:
             recent = median_high(list(times)[-16:])
-            if recent >= 1.2 * group["reference"] and not group["drifted"]:
+            # The deviation from two checks ago ends just before these 16 batches,
+            # so a sudden shift cannot hide behind the spread that it causes.
+            noise = max(group["noise"], group["deviations"][0])
+            floor = max(1.2 * group["reference"],
+                        group["reference"] + _DRIFT_DEVIATIONS * noise)
+            if group["count"] % 32 == 0:
+                # These medians share no batches, and one slow block cannot decide alone.
+                # The gap between two middles of three has a standard error of about
+                # 0.31 deviations, so one deviation is enough here.
+                group["blocks"].append(middle)
+                if group["count"] == 96:
+                    group["baseline"] = median_high(group["blocks"])
+                elif group["count"] > 96:
+                    group["lasting"] = median_high(group["blocks"]) >= max(
+                        1.2 * group["baseline"], group["baseline"] + noise)
+            if not group["drifted"] and (recent >= floor or group["lasting"]):
                 group["drifted"] = True
                 if kind != "repeated":
                     kind, observed, reference = "drift", recent, group["reference"]
-            elif recent < 1.1 * group["reference"]:
+                    compared = 16
+                    if recent < floor:
+                        observed, reference = median_high(group["blocks"]), group["baseline"]
+                        compared = 96
+            elif recent < 1.1 * group["reference"] and not group["lasting"]:
                 group["drifted"] = False
+        group["deviations"].append(deviation)
 
     if not judged:
         return None
@@ -102,10 +128,13 @@ def check_batch(detector: dict[str, Any], summary: dict[str, Any]) -> dict[str, 
         return None
     if kind != "spike":
         phase["quiet"] = _WINDOW
-    return {
+    alert = {
         "kind": kind, "phase": name, "iteration": summary["iteration"],
         "batch": summary["batch"], "updates": summary["updates"], "size": key[2],
         "observed_ns": observed, "reference_ns": reference, "limit_ns": limit,
         "slow": phase["slow"], "eligible": len(phase["window"]),
         "lost": phase["lost"] / phase["total"],
     }
+    if kind == "drift":
+        alert["compared"] = compared
+    return alert

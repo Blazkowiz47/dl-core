@@ -675,8 +675,25 @@ recorded.
 | Alert | Rule | What happens |
 | --- | --- | --- |
 | `repeated` | At least 3 of the last 64 judged batches are slow, and their excess is at least 5% of the total time | Starts an investigation |
-| `drift` | The median of the last 16 similar batches is at least 20% above that of the first 16 | Starts an investigation |
+| `drift` | Similar batches now take at least 20% longer than the first ones did, and the rise is larger than normal variation | Starts an investigation |
 | `spike` | One slow batch takes at least 3 times the recent median | Saves up to 32 recent batch times, without extra detail |
+
+Two comparisons can raise a `drift` alert. Both need a rise of at least 20%.
+
+- The short comparison finds clear shifts quickly. The median of the last 16
+  similar batches must exceed that of the first 16 by at least three median
+  absolute deviations.
+- The long comparison finds smaller lasting shifts in noisy runs. It takes a
+  median for every 32 similar batches. The middle of the last three medians
+  must exceed the middle of the first three by at least one deviation. More
+  batches make these values steadier, so a smaller margin is enough.
+
+The deviation is the larger of two values, one from the first 16 similar
+batches and one from up to 32 similar batches just before the last 16. When
+batch times vary by up to about 10% (standard deviation), the 20% condition
+decides both comparisons. At 20% variation, the short comparison needs a rise
+of roughly 40%. The long one can confirm a 30% rise, usually after 64 to 130
+slow batches.
 
 An investigation collects extra detail for up to 32 batches. For `repeated`,
 it stops at the next similar slow batch and also keeps the closest normal
@@ -711,11 +728,41 @@ Keep these limits in mind.
 - Collecting detail can slow the watched batches. In distributed training,
   this can also delay other ranks.
 - An alert shows when a slowdown happened. It does not prove the cause.
+- When batch times vary a lot, smaller lasting slowdowns are reported late or
+  not at all. The long `drift` comparison learns from the first 96 similar
+  batches, so it can miss a slowdown that starts within them. Rare false
+  alerts are still possible, especially in long runs.
 - `Trainer` and its subclasses are covered. Reinforcement learning trainers
   and trainers that replace the standard training or evaluation loop are not.
 
-Compare a short run with and without the setting to measure its cost on your
-workload. See [reading the incident history](2_entry_points.md#reading-the-incident-history).
+To measure the added cost on your machine, run the synthetic benchmark from
+the `dl-core` checkout. The default run takes about two minutes and trains
+nothing.
+
+```bash
+uv run python scripts/benchmark_anomalies.py --output anomalies.json
+```
+
+Set `--step-ms` to the length of your own training step. The output compares
+the same diagnostics with detection on and off, in time per batch and percent.
+
+| Comparison | What it measures | Target |
+| --- | --- | --- |
+| `noise` | Detection off against itself. The interval should include zero | None |
+| `healthy` | Detection on against off, with equal batches | Below 1% |
+| `investigation` | Detection on against off, with every 17th batch slower in both. Includes one investigation, averaged over all batches | Below 3% |
+
+`misses` lists every target or check that was not met. A result is `unclear`
+when the noise is too large to decide or there are fewer than six pairs of
+runs. If a `healthy` row lists investigations, its cost includes them.
+
+The benchmark also checks the alerts against simulated slowdowns. The
+scenarios with 20% jitter show how noise affects the alerts. A few of their
+runs can raise a false alert or miss the slowdown, so they may appear under
+`misses`. Compare a short real run with and without the setting before relying
+on the numbers.
+
+See [reading the incident history](2_entry_points.md#reading-the-incident-history).
 
 ## Reproducibility
 
