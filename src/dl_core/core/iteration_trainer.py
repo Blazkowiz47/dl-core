@@ -17,7 +17,7 @@ from dl_core.diagnostics.distributed import collective_site
 from dl_core.execution import execution_scope
 from dl_core.execution.monitoring import MetricResult, MetricStatus
 from dl_core.execution.scheduling import ScheduleManager
-from dl_core.profiling import begin_batch, end_batch, observe_batch
+from dl_core.profiling import begin_batch, end_batch, mark_batch, observe_batch
 from dl_core.utils import MeterTracker
 
 from .base_trainer import BaseTrainer
@@ -589,8 +589,11 @@ class Trainer(BaseTrainer):
         start = time.perf_counter()
         with self._synchronize_cycle_errors("batch preparation"):
             with execution_scope(phase="train", stage_name="prepare"):
+                mark_batch()
                 batch = self.preprocess_batch(batch, "train")
+                mark_batch("preprocess_ns")
                 batch = self.accelerator.to_device(batch)
+                mark_batch("to_device_ns")  # Host submission only.
                 if not isinstance(batch, dict):
                     raise TypeError("preprocess_batch must return a dict")
                 size = self._get_batch_size(batch)

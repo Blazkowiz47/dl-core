@@ -33,7 +33,7 @@ from dl_core.diagnostics.distributed import collective_site
 from dl_core.execution import ExecutionContext, TrainingState, current_context, execution_scope
 from dl_core.execution.monitoring import MetricResult, MetricStatus
 from dl_core.profiling import (
-    begin_batch, end_batch, observe_batch, observe_inputs, trace_step,
+    begin_batch, end_batch, mark_batch, observe_batch, observe_inputs, trace_step,
 )
 from dl_core.utils.config import resolve_config, snapshot_config, write_config_snapshot
 from dl_core.utils import (
@@ -2323,7 +2323,11 @@ class BaseTrainer(ComponentDefaults, Optimization):
                         break
                     if batch is None or (isinstance(batch, dict) and not batch):
                         continue
-                    batch = self.accelerator.to_device(self.preprocess_batch(batch, split))
+                    mark_batch()
+                    batch = self.preprocess_batch(batch, split)
+                    mark_batch("preprocess_ns")
+                    batch = self.accelerator.to_device(batch)
+                    mark_batch("to_device_ns")  # Host submission only.
                     self._logical_batch_size = self._get_batch_size(batch)
                     observe_batch(batch, self._logical_batch_size)
                     self.callbacks.on_batch_start(batch_idx, split, batch)

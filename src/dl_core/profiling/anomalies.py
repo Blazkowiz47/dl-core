@@ -8,6 +8,7 @@ from typing import Any
 
 from dl_core.execution import TrainingState
 
+from .detail import start_detail, stop_detail
 from .detector import check_batch
 from .incidents import close_incident, handle_alert, observe_incident
 from .profiler import _active
@@ -18,6 +19,8 @@ def begin_batch(phase: str, index: int, state: TrainingState) -> dict[str, Any] 
     profile = _active.get()
     if profile is None or profile.summaries is None:
         return None
+    if profile.detail is not None:
+        stop_detail(profile)  # The previous batch was interrupted before closing.
     active = profile.incidents["active"]
     if active is not None and active["alert"]["phase"] != phase:
         close_incident(profile, "phase")
@@ -33,7 +36,22 @@ def begin_batch(phase: str, index: int, state: TrainingState) -> dict[str, Any] 
     }
     if active is not None and active["armed"]:
         profile.open_batch["armed"] = True
+        # Cycle starts are never compared. Skipping them also keeps newly forked
+        # loader workers from inheriting the garbage collection callback.
+        if index:
+            start_detail(profile)
     return profile.open_batch
+
+
+def mark_batch(name: str | None = None) -> None:
+    """Charge host time since the previous mark to a stage of a watched batch."""
+    profile = _active.get()
+    if profile is None or profile.detail is None:
+        return
+    now = monotonic_ns()
+    if name is not None:
+        profile.detail["row"][name] = now - profile.detail["mark"]
+    profile.detail["mark"] = now
 
 
 def observe_batch(batch: Any, rows: int) -> None:
@@ -59,9 +77,12 @@ def end_batch(
     if profile is None or profile.open_batch is not summary:
         return
     profile.open_batch = None
+    detail = stop_detail(profile) if profile.detail is not None else None
     if summary["rows"] is None:
         return
     summary["wall_ns"] = monotonic_ns() - summary["start_ns"]
+    if detail is not None:
+        summary["detail"] = detail
     summary["boundary"] |= boundary
     # Count successful and skipped updates. Zero means gradients are pending,
     # None means that no optimizer activity was observed.
